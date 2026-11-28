@@ -29,6 +29,8 @@ import com.hackathon.agent.enums.ExecutionStatus;
 import com.hackathon.agent.investigation.tool.AgentKubernetesReader;
 import com.hackathon.agent.kubernetes.TektonResourceClient;
 import com.hackathon.agent.reliability.service.ReliabilityAgentWorker;
+import com.hackathon.agent.reliability.tool.KubernetesResourceReader;
+import com.hackathon.agent.reliability.tool.KubernetesResourceType;
 import com.hackathon.agent.reliability.tool.ReliabilityToolRegistry;
 import com.hackathon.agent.repository.PipelineRunRepository;
 import com.hackathon.agent.repository.TaskRunRepository;
@@ -87,6 +89,8 @@ class ReliabilityAgentIntegrationTest {
     TektonResourceClient phase1Client;
     @MockitoBean
     Clock clock;
+    @MockitoBean
+    KubernetesResourceReader resourceReader;
 
     @Autowired
     MockMvc mvc;
@@ -179,7 +183,7 @@ class ReliabilityAgentIntegrationTest {
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$.enabled").value(true))
                 .andExpect(jsonPath("$.available").value(true))
-                .andExpect(jsonPath("$.tools", hasSize(12)))
+                .andExpect(jsonPath("$.tools", hasSize(13)))
                 .andExpect(jsonPath("$.limits.maxToolCalls").value(4))
                 .andExpect(jsonPath("$.limits.timeoutSeconds").value(60));
         // Exactly the fixed read-only set, including the reused Kubernetes tools.
@@ -235,7 +239,7 @@ class ReliabilityAgentIntegrationTest {
 
         // Three questions to the model, each with the tool definitions; the second carries the first result.
         assertThat(requests).hasSize(3);
-        assertThat(requests.getFirst().tools()).hasSize(12);
+        assertThat(requests.getFirst().tools()).hasSize(13);
         assertThat(requests.getFirst().toolsAllowed()).isTrue();
         assertThat(requests.getFirst().systemPrompt()).contains("Monitored namespaces: ci, staging");
         ToolResult first = (ToolResult) requests.get(1).messages().getLast().blocks().getFirst();
@@ -244,6 +248,63 @@ class ReliabilityAgentIntegrationTest {
         assertThat(first.error()).isFalse();
         assertThat(requests.get(2).messages().getLast().blocks()).hasSize(2);
         assertThat(count("ai_invocation")).isEqualTo(3);
+    }
+
+    @Test
+    void aGeneralKubernetesQuestionIsAnsweredFromTheResourceTool() throws Exception {
+        List<io.fabric8.kubernetes.api.model.Pod> pods = new ArrayList<>();
+        for (int i = 0; i < 9; i++) {
+            pods.add(new io.fabric8.kubernetes.api.model.PodBuilder().withNewMetadata().withName("app-" + i).withNamespace(NS).endMetadata()
+                    .withNewStatus().withPhase("Running").addNewCondition().withType("Ready").withStatus(i < 8 ? "True" : "False")
+                    .endCondition().endStatus().build());
+        }
+        when(resourceReader.list(KubernetesResourceType.PODS, NS, null, "status.phase=Running", 250, null))
+                .thenReturn(new KubernetesResourceReader.Page(pods, null));
+        answers.add(turn("I will count the Running Pods.", call("k1", "inspect_kubernetes_resources",
+                Map.of("resourceType", "pods", "namespace", NS, "filters", Map.of("phase", "Running"), "limit", 0))));
+        answers.add((Function<Request, Turn>) request -> {
+            ToolResult result = (ToolResult) request.messages().getLast().blocks().getFirst();
+            assertThat(result.error()).isFalse();
+            assertThat(result.content()).contains("\"totalCount\":9", "\"ready=false\":1");
+            return finalAnswer("9 Pods are in phase Running in namespace ci; 8 of them are Ready.",
+                    "\"facts\": [{\"statement\": \"9 Pods have phase Running, 1 of them is not Ready\", \"toolCalls\": [1]}], "
+                            + "\"conclusions\": [], \"recommendations\": [], \"missingEvidence\": []");
+        });
+        long conversation = conversationOf(ask("How many pods are in Running state in namespace ci?"));
+
+        worker.processPending();
+
+        mvc.perform(get(BASE + "/conversations/{id}", conversation))
+                .andExpect(jsonPath("$.messages[0].status").value("COMPLETED"))
+                .andExpect(jsonPath("$.messages[0].toolCalls[0].toolName").value("inspect_kubernetes_resources"))
+                .andExpect(jsonPath("$.messages[0].toolCalls[0].activity").value("Inspected Kubernetes resources"))
+                .andExpect(jsonPath("$.messages[0].toolCalls[0].status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$.messages[0].toolCalls[0].resultSummary").value(containsString("\"totalCount\":9")))
+                .andExpect(jsonPath("$.messages[0].answer.answer").value("9 Pods are in phase Running in namespace ci; 8 of them are Ready."))
+                .andExpect(jsonPath("$.messages[0].answer.facts[0].toolCalls[0]").value(1));
+        assertThat(requests).hasSize(2);
+    }
+
+    @Test
+    void aFailingKubernetesToolIsReportedAndNotTurnedIntoFacts() throws Exception {
+        when(resourceReader.list(KubernetesResourceType.NODES, null, null, null, 250, null))
+                .thenThrow(new com.hackathon.agent.reliability.tool.ReliabilityToolException(
+                        "list nodes is not permitted for the application's service account (HTTP 403)"));
+        answers.add(turn("", call("k1", "inspect_kubernetes_resources", Map.of("resourceType", "nodes", "filters", Map.of("ready", true)))));
+        answers.add(finalAnswer("I could not count the Nodes.",
+                "\"facts\": [{\"statement\": \"3 Nodes are Ready\", \"toolCalls\": [1]}], \"conclusions\": [], \"recommendations\": [], "
+                        + "\"missingEvidence\": [\"Listing Nodes is not permitted\"]"));
+        long conversation = conversationOf(ask("How many Nodes are Ready?"));
+
+        worker.processPending();
+
+        ToolResult result = (ToolResult) requests.get(1).messages().getLast().blocks().getFirst();
+        assertThat(result.error()).isTrue();
+        assertThat(result.content()).contains("Tool failed: list nodes is not permitted");
+        mvc.perform(get(BASE + "/conversations/{id}", conversation))
+                .andExpect(jsonPath("$.messages[0].toolCalls[0].status").value("FAILED"))
+                .andExpect(jsonPath("$.messages[0].answer.facts", hasSize(0)))
+                .andExpect(jsonPath("$.messages[0].answer.conclusions[0]").value(containsString("Unverified")));
     }
 
     @Test

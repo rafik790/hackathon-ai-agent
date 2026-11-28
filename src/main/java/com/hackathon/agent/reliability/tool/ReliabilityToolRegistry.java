@@ -18,6 +18,7 @@ import java.util.List;
 import java.util.Map;
 import java.util.Optional;
 import java.util.regex.Pattern;
+import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.json.JsonMapper;
@@ -66,26 +67,14 @@ public class ReliabilityToolRegistry {
     }
 
     Map<String, Object> schema(ReliabilityTool tool) {
+        return objectSchema(tool.parameters());
+    }
+
+    private Map<String, Object> objectSchema(List<Parameter> parameters) {
         Map<String, Object> properties = new LinkedHashMap<>();
         List<String> required = new ArrayList<>();
-        for (Parameter parameter : tool.parameters()) {
-            Map<String, Object> property = new LinkedHashMap<>();
-            property.put("description", parameter.description());
-            switch (parameter.type()) {
-                case INTEGER -> {
-                    property.put("type", "integer");
-                    property.put("minimum", parameter.min());
-                    property.put("maximum", parameter.max());
-                }
-                case STRING_ARRAY -> {
-                    property.put("type", "array");
-                    property.put("items", stringSchema(parameter));
-                    property.put("minItems", parameter.min());
-                    property.put("maxItems", parameter.max());
-                }
-                case STRING -> property.putAll(stringSchema(parameter));
-            }
-            properties.put(parameter.name(), property);
+        for (Parameter parameter : parameters) {
+            properties.put(parameter.name(), propertySchema(parameter));
             if (parameter.required()) {
                 required.add(parameter.name());
             }
@@ -96,6 +85,28 @@ public class ReliabilityToolRegistry {
         schema.put("required", required);
         schema.put("additionalProperties", false);
         return schema;
+    }
+
+    private Map<String, Object> propertySchema(Parameter parameter) {
+        Map<String, Object> property = new LinkedHashMap<>();
+        property.put("description", parameter.description());
+        switch (parameter.type()) {
+            case INTEGER -> {
+                property.put("type", "integer");
+                property.put("minimum", parameter.min());
+                property.put("maximum", parameter.max());
+            }
+            case STRING_ARRAY -> {
+                property.put("type", "array");
+                property.put("items", stringSchema(parameter));
+                property.put("minItems", parameter.min());
+                property.put("maxItems", parameter.max());
+            }
+            case STRING -> property.putAll(stringSchema(parameter));
+            case BOOLEAN -> property.put("type", "boolean");
+            case OBJECT -> property.putAll(objectSchema(parameter.fields()));
+        }
+        return property;
     }
 
     private Map<String, Object> stringSchema(Parameter parameter) {
@@ -116,19 +127,32 @@ public class ReliabilityToolRegistry {
     }
 
     public Validation validate(ReliabilityTool tool, Map<String, Object> raw) {
-        Map<String, Parameter> parameters = new LinkedHashMap<>();
-        tool.parameters().forEach(p -> parameters.put(p.name(), p));
-        for (String key : raw.keySet()) {
-            if (!parameters.containsKey(key)) {
-                return refused("unknown argument '" + shorten(key, 40) + "'; allowed: " + String.join(", ", parameters.keySet()));
+        Map<String, Object> values = new LinkedHashMap<>();
+        String problem = fields(tool.parameters(), raw, "", values);
+        if (problem != null) {
+            return refused(problem);
+        }
+        Arguments arguments = new Arguments(values);
+        String refusal = tool.validate(arguments);
+        return refusal == null ? new Validation(arguments, null) : refused(refusal);
+    }
+
+    /** Validates the fields of an object into {@code values}; returns the first problem, or null. */
+    private String fields(List<Parameter> parameters, Map<?, ?> raw, String prefix, Map<String, Object> values) {
+        Map<String, Parameter> byName = new LinkedHashMap<>();
+        parameters.forEach(p -> byName.put(p.name(), p));
+        for (Object key : raw.keySet()) {
+            if (!byName.containsKey(String.valueOf(key))) {
+                return "unknown argument '" + prefix + shorten(String.valueOf(key), 40) + "'; allowed: "
+                        + byName.keySet().stream().map(name -> prefix + name).collect(Collectors.joining(", "));
             }
         }
-        Map<String, Object> values = new LinkedHashMap<>();
-        for (Parameter parameter : parameters.values()) {
+        for (Parameter parameter : byName.values()) {
             Object value = raw.get(parameter.name());
+            String name = prefix + parameter.name();
             if (value == null) {
                 if (parameter.required()) {
-                    return refused(parameter.name() + " is required");
+                    return name + " is required";
                 }
                 continue;
             }
@@ -138,14 +162,29 @@ public class ReliabilityToolRegistry {
                         && number.longValue() >= parameter.min() && number.longValue() <= parameter.max()
                         ? null : parameter.name() + " must be an integer from " + parameter.min() + " to " + parameter.max();
                 case STRING_ARRAY -> arrayProblem(parameter, value);
+                case BOOLEAN -> value instanceof Boolean ? null : parameter.name() + " must be true or false";
+                case OBJECT -> value instanceof Map<?, ?> ? null : parameter.name() + " must be an object";
             };
             if (problem != null) {
-                return refused(problem);
+                return prefix.isEmpty() ? problem : prefix + problem;
             }
-            values.put(parameter.name(), parameter.type() == Type.INTEGER ? ((Number) value).intValue()
-                    : parameter.type() == Type.STRING ? ((String) value).trim() : List.copyOf((List<?>) value));
+            if (parameter.type() == Type.OBJECT) {
+                Map<String, Object> nested = new LinkedHashMap<>();
+                String nestedProblem = fields(parameter.fields(), (Map<?, ?>) value, name + ".", nested);
+                if (nestedProblem != null) {
+                    return nestedProblem;
+                }
+                values.put(parameter.name(), nested);
+                continue;
+            }
+            values.put(parameter.name(), switch (parameter.type()) {
+                case INTEGER -> ((Number) value).intValue();
+                case STRING -> ((String) value).trim();
+                case BOOLEAN -> value;
+                default -> List.copyOf((List<?>) value);
+            });
         }
-        return new Validation(new Arguments(values), null);
+        return null;
     }
 
     private String stringProblem(Parameter parameter, Object value) {

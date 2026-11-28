@@ -1,6 +1,7 @@
 package com.hackathon.agent.reliability.tool;
 
 import com.hackathon.agent.ai.model.FailureCategory;
+import com.hackathon.agent.config.KubernetesProperties;
 import com.hackathon.agent.config.MonitoringProperties;
 import com.hackathon.agent.dto.FailureAnalysisResponse;
 import com.hackathon.agent.entity.PipelineRunEntity;
@@ -28,6 +29,7 @@ import com.hackathon.agent.repository.TaskRunRepository;
 import com.hackathon.agent.resolution.model.ResolutionStatus;
 import com.hackathon.agent.resolution.service.ResolutionService;
 import com.hackathon.agent.service.FailureAnalysisQueryService;
+import io.fabric8.kubernetes.client.KubernetesClient;
 import jakarta.persistence.EntityManager;
 import java.time.Clock;
 import java.time.Duration;
@@ -144,6 +146,18 @@ public class ReliabilityToolsConfig {
             return;
         }
         tools.add(adapter.apply(delegate));
+    }
+
+    // ---------------------------------------------------------------- live Kubernetes resources
+
+    @Bean
+    KubernetesResourceReader kubernetesResourceReader(KubernetesClient client, KubernetesProperties kubernetes) {
+        return new KubernetesResourceReader(client, kubernetes);
+    }
+
+    @Bean
+    ReliabilityTool inspectKubernetesResources(KubernetesResourceReader reader, MonitoringProperties monitoring, Clock clock) {
+        return new KubernetesResourceTool(reader, monitoring, clock);
     }
 
     // ---------------------------------------------------------------- database tools

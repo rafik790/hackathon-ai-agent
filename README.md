@@ -880,11 +880,52 @@ Every tool call is stored with its arguments (names and filters, redacted), stat
 | `get_failure_patterns` | Latest completed Failure Pattern Analysis |
 | `get_resolution_history` | `ResolutionService` (status and history) |
 | `compare_pipeline_runs` | Stored PipelineRuns, TaskRuns and AI categories of 2-3 runs |
+| `inspect_kubernetes_resources` | Live list of one allowed resource type (see below) |
 
 No tool writes, runs commands or `kubectl`, accepts SQL, changes resolution statuses or triggers pipelines. The
 Kubernetes tools need the same optional read permissions as the agent investigation
 (`docs/rbac/agent-investigation-rbac.yaml`); without them those tools report an error and the agent says what it
 could not check. No new permission is required.
+
+### Kubernetes resource inspection
+
+`inspect_kubernetes_resources` answers general cluster questions ("How many Pods are Running in namespace x?",
+"Which Deployments are not ready?", "How many Nodes are Ready?"). Arguments are structured; there is no API path,
+kubectl command, field selector or query string the model can supply.
+
+```json
+{"resourceType": "pods", "namespace": "hackathon", "filters": {"phase": "Running"}, "limit": 0}
+```
+
+| Resource type | Scope | Filters |
+|---|---|---|
+| `pods` | namespaced | `name`, `labelSelector`, `phase` (Pending, Running, Succeeded, Failed, Unknown), `ready`, `nodeName` |
+| `deployments` | namespaced | `name`, `labelSelector`, `ready` (ready = desired replicas), `available` (Available condition) |
+| `replicasets`, `statefulsets`, `daemonsets` | namespaced | `name`, `labelSelector`, `ready` |
+| `services` | namespaced | `name`, `labelSelector`, `serviceType` |
+| `jobs` | namespaced | `name`, `labelSelector`, `status` (succeeded, failed, active) |
+| `cronjobs` | namespaced | `name`, `labelSelector`, `suspended` |
+| `events` | namespaced | `type` (Normal, Warning), `reason`, `involvedObjectName`, `sinceMinutes` |
+| `persistentvolumeclaims` | namespaced | `name`, `labelSelector`, `phase` (Pending, Bound, Lost) |
+| `nodes`, `namespaces` | cluster | `name`, `labelSelector`, `ready` (nodes) / `phase` (namespaces) |
+
+- Namespaced types need `namespace` (a monitored one) or `allMonitoredNamespaces: true`, which lists each monitored
+  namespace on its own; namespaced resources are never listed cluster-wide. Cluster-scoped types refuse a namespace.
+- Filters that do not apply to the type are refused. Label selectors are equality-based only (`a=b`, `a!=b`, `a`,
+  `!a`). `name`, Pod `phase`/`nodeName` and Event `type`/`reason`/`involvedObjectName` become server-side field
+  selectors; the others (readiness, availability, Job status, PVC phase, event age) are applied to each page.
+- Lists are read in pages of 250 (`limit`/`continue`) up to 5,000 resources: `totalCount` counts every match;
+  `countExact` is false only when that cap was reached. `items` holds at most `limit` (default 20, 0 for counts only)
+  normalized resources; `truncated` says when there are more. `breakdown` counts states (e.g. `phase=Running`,
+  `ready=false`) over all matches.
+- Pod `phase` and the Pod `Ready` condition are separate fields (with ready containers, restarts and waiting
+  reasons); Deployments report desired, ready, available and updated replicas.
+- Secrets and ConfigMaps are not supported. Requests are list-only, through the application's Kubernetes client.
+
+RBAC: the tool needs `list` on the types it is asked about. `docs/rbac/reliability-agent-kubernetes-rbac.yaml` is an
+optional reference: a Role per monitored namespace for the namespaced types and an optional ClusterRole for `nodes`
+and `namespaces`. Nothing is applied automatically; without a permission the tool reports "not permitted" and the
+agent says so.
 
 ### Configuration
 

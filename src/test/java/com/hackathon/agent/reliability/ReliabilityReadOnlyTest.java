@@ -25,7 +25,8 @@ class ReliabilityReadOnlyTest {
 
     static final Set<String> TOOLS = Set.of("search_pipeline_runs", "search_failed_task_runs", "get_pipeline_run_details",
             "get_task_run_details", "get_task_run_logs", "get_failure_analysis", "get_failure_patterns", "get_resolution_history",
-            "compare_pipeline_runs", "inspect_service_account_permissions", "inspect_deployment_status", "get_related_kubernetes_events");
+            "compare_pipeline_runs", "inspect_service_account_permissions", "inspect_deployment_status", "get_related_kubernetes_events",
+            "inspect_kubernetes_resources");
     static final List<String> WRITE_VERBS = List.of("create", "update", "patch", "delete", "replace", "apply", "edit", "scale",
             "restart", "rerun", "trigger", "exec", "start", "set", "put", "save", "remove", "modify", "write", "evict", "drain");
 
@@ -42,6 +43,12 @@ class ReliabilityReadOnlyTest {
 
         assertThat(methods).isNotEmpty();
         assertThat(methods).noneMatch(ReliabilityReadOnlyTest::isWrite);
+    }
+
+    @Test
+    void theResourceReaderOnlyLists() {
+        assertThat(publicMethods(com.hackathon.agent.reliability.tool.KubernetesResourceReader.class)).containsExactly("list");
+        assertThat(com.hackathon.agent.reliability.tool.KubernetesResourceType.plurals()).doesNotContain("secrets", "configmaps");
     }
 
     @Test

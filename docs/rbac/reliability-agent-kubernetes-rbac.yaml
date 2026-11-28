@@ -1,0 +1,63 @@
+# OPTIONAL REFERENCE - read-only permissions for the reliability agent's inspect_kubernetes_resources tool
+# (INTERACTIVE_RELIABILITY_AGENT_ENABLED=true). The application never creates Kubernetes resources; review and apply
+# this yourself, adjusting names and namespaces. Nothing here is applied automatically.
+#
+# Every rule only allows list (the tool sends list requests only). No Secrets, no ConfigMaps, no write verbs.
+# Without a rule the tool reports "not permitted" for that resource type and the agent says so.
+#
+# Part 1 - namespaced resources: repeat the Role + RoleBinding for every namespace in MONITORING_NAMESPACES.
+# The tool never lists namespaced resources cluster-wide; "all monitored namespaces" lists each namespace on its own.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: Role
+metadata:
+  name: reliability-agent-resource-reader
+  namespace: <monitored-namespace>
+rules:
+  - apiGroups: [""]
+    resources: ["pods", "services", "events", "persistentvolumeclaims"]
+    verbs: ["list"]
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["list"]
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: RoleBinding
+metadata:
+  name: cicd-reliability-agent-resource-reader
+  namespace: <monitored-namespace>
+subjects:
+  - kind: ServiceAccount
+    name: cicd-reliability-agent
+    namespace: <agent-namespace>
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: Role
+  name: reliability-agent-resource-reader
+---
+# Part 2 - OPTIONAL and cluster-wide: only needed for questions about nodes and namespaces, which are cluster-scoped.
+# Leave it out if cluster-wide read access is not wanted; the tool then reports that listing them is not permitted.
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: reliability-agent-cluster-reader
+rules:
+  - apiGroups: [""]
+    resources: ["nodes", "namespaces"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cicd-reliability-agent-cluster-reader
+subjects:
+  - kind: ServiceAccount
+    name: cicd-reliability-agent
+    namespace: <agent-namespace>
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: reliability-agent-cluster-reader
