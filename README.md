@@ -222,6 +222,7 @@ kubectl auth can-i list pipelineruns.tekton.dev -n <tekton-namespace> --as=syste
 | `LOG_LEVEL` | `INFO` | Level for `com.hackathon.agent` |
 | `LOGGING_STRUCTURED_FORMAT_CONSOLE` | — | `ecs`, `logstash` or `gelf` for JSON logs |
 | `HEALTH_SHOW_DETAILS` | `always` | Actuator health details (`never` to hide) |
+| `AGENT_PATTERNS_ENABLED` | `false` | User-triggered failure pattern analysis; see "Failure pattern analysis" |
 
 ## 10. Build and test
 
@@ -772,6 +773,71 @@ curl http://localhost:8080/api/v1/pipelines/3/resolution
 
 Limitations: the application has no user accounts, so `changedBy` is what the caller sends and anyone who can reach
 the API can change a resolution.
+
+## Failure pattern analysis (Phase 3.3)
+
+A second, separate AI agent. The agent investigation explains **one** failed run; the pattern analysis looks at **all**
+failures of a period and finds recurring problems, their common root causes, the likely responsible team and how to
+prevent them. It runs only when a user starts it ("Analyze Patterns with AI" on the Failure Analysis page, or the API);
+there is no schedule. Disabled by default: set `AGENT_PATTERNS_ENABLED=true` (needs `AI_ENABLED=true`).
+
+### How it works
+
+1. `POST /api/v1/failure-pattern-analyses` validates the period and queues the analysis. One analysis is queued or
+   running at a time (unique `active_key` in the database, across instances): repeating the request for the same
+   period returns the running one, a different one gets 409 until it is finished.
+2. The worker thread reads the period from the **database only**, in a fixed number of set-based queries (no per-run
+   query, no Kubernetes request): totals of PipelineRuns and TaskRuns, the most recent failed TaskRuns
+   (`agent.patterns.max-task-runs`), their latest AI failure analysis (category, root cause), primary failed container
+   (step, exit code, message), resolution status and how often they were reopened.
+3. Failures are grouped without AI by task, AI category and a normalized error signature (run names, ids, hashes and
+   numbers removed; secrets redacted).
+4. One LLM request (one quota unit) receives the statistics and the largest groups with sanitized examples. The model
+   may only combine groups by id into patterns; it never computes figures.
+5. The answer is validated: unknown group ids and patterns with fewer than two failures are dropped, each group belongs
+   to one pattern, confidence is lowered when the data is thin (no AI analysis behind the cause, two failures, mixed
+   error messages), texts are sanitized and destructive or privilege-widening recommendations are removed. Frequency,
+   percentage, first/last occurrence, affected runs and resolution figures (unresolved, reopened, recurrences after a
+   failure was marked resolved) are computed by the backend.
+
+Without failures the analysis completes without asking the model. When the model cannot be asked (quota, provider
+pause, error) or its answer cannot be used, the analysis is `FAILED` but keeps the statistics and the repeated error
+signatures computed without AI. The agent is read-only: it changes no resolution, reruns nothing and needs no
+Kubernetes permission.
+
+### Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `AGENT_PATTERNS_ENABLED` | `false` | Enables the feature (also needs `AI_ENABLED=true`) |
+| `AGENT_PATTERNS_MAX_TASK_RUNS` | `2000` | Most recent failed TaskRuns of the period that are grouped; older ones are only counted |
+| `AGENT_PATTERNS_MAX_GROUPS` | `40` | Failure groups given to the model, the largest first |
+| `AGENT_PATTERNS_MAX_PERIOD_DAYS` | `93` | Longest custom period |
+| `AGENT_PATTERNS_MAX_PROMPT_CHARS` | `60000` | Prompt size; examples and then the smallest groups are dropped beyond it |
+| `AGENT_PATTERNS_POLL_INTERVAL_MS` / `AGENT_PATTERNS_LEASE_SECONDS` | `2000` / `900` | Worker poll interval; an analysis running longer is considered abandoned |
+
+### Database (V7)
+
+`failure_pattern_analysis`: period, `period_from`/`period_to`, optional namespace and pipeline, status
+(`PENDING`, `RUNNING`, `COMPLETED`, `FAILED`), `active_key` (`ACTIVE` while queued or running, unique), failed TaskRun
+and pattern counts, summary, the report as JSONB, error, provider, model, tokens and the worker claim. No foreign keys
+to runs; existing tables are unchanged.
+
+### REST API
+
+| Endpoint | Description |
+|---|---|
+| `POST /api/v1/failure-pattern-analyses` | Body `{"period": "LAST_7_DAYS"}` (`LAST_30_DAYS`, `LAST_90_DAYS`) or `{"period": "CUSTOM", "from": "...", "to": "..."}`; optional `namespace` (monitored) and `pipelineName`. 202 with id and status; 400 invalid period or range, 409 feature/AI disabled or another analysis running, 429 AI quota exhausted |
+| `GET /api/v1/failure-pattern-analyses/{id}` | Status and, when finished, `report` (statistics, summary, patterns, signatureGroups, evidenceGaps, limitations) |
+| `GET /api/v1/failure-pattern-analyses?status=&page=&size=` | History, newest first, without reports |
+
+```bash
+curl -X POST http://localhost:8080/api/v1/failure-pattern-analyses -H 'Content-Type: application/json' -d '{"period": "LAST_7_DAYS"}'
+curl -X POST http://localhost:8080/api/v1/failure-pattern-analyses -H 'Content-Type: application/json'   -d '{"period": "CUSTOM", "from": "2026-11-01T00:00:00Z", "to": "2026-11-28T23:59:59Z", "namespace": "demo-app"}'
+curl http://localhost:8080/api/v1/failure-pattern-analyses/1
+```
+
+A custom `to` in the future is shortened to now; `from` is inclusive and `to` exclusive.
 
 ## Known limitations (Phase 1)
 

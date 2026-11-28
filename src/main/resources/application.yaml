@@ -121,6 +121,17 @@ agent:
     max-prompt-chars: ${AGENT_INVESTIGATION_MAX_PROMPT_CHARS:60000}
     poll-interval-ms: ${AGENT_INVESTIGATION_POLL_INTERVAL_MS:2000}
     lease-seconds: ${AGENT_INVESTIGATION_LEASE_SECONDS:900}
+  # Failure pattern analysis (Phase 3.3): an LLM looks for recurring failures over a period. Runs only when a user
+  # starts it from the Failure Analysis page; no schedule. Disabled by default. Needs AI analysis (ai.enabled), whose
+  # provider and daily quota it uses (one invocation per analysis). Reads only the database, never Kubernetes.
+  patterns:
+    enabled: ${AGENT_PATTERNS_ENABLED:false}
+    max-task-runs: ${AGENT_PATTERNS_MAX_TASK_RUNS:2000}
+    max-groups: ${AGENT_PATTERNS_MAX_GROUPS:40}
+    max-period-days: ${AGENT_PATTERNS_MAX_PERIOD_DAYS:93}
+    max-prompt-chars: ${AGENT_PATTERNS_MAX_PROMPT_CHARS:60000}
+    poll-interval-ms: ${AGENT_PATTERNS_POLL_INTERVAL_MS:2000}
+    lease-seconds: ${AGENT_PATTERNS_LEASE_SECONDS:900}
 
 app:
   cors:

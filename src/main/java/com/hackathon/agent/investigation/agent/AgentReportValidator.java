@@ -154,6 +154,11 @@ public class AgentReportValidator {
         return quote.length() >= MIN_OBSERVATION && normalize(unescapeJson(result)).contains(quote);
     }
 
+    /** Whether a text proposes a destructive or privilege-widening operation; also used by the pattern analysis. */
+    public static boolean isUnsafe(String text) {
+        return text != null && UNSAFE.stream().anyMatch(unsafe -> unsafe.matcher(text).find());
+    }
+
     /** Why a command is not shown, or empty when it may be shown. */
     static Optional<String> commandProblem(String command, String normalizedCorpus) {
         for (Pattern unsafe : UNSAFE) {
