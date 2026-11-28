@@ -26,7 +26,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import org.springframework.beans.factory.ObjectProvider;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -35,7 +35,7 @@ import org.springframework.transaction.annotation.Transactional;
  * only when there are none, and evidence collection is active, the end of the logs is read from the cluster.
  */
 @Component
-@ConditionalOnBooleanProperty(name = "agent.investigation.enabled")
+@Conditional(AgentToolsCondition.class)
 public class LogTool implements AgentTool {
 
     static final int MAX_CONTAINERS = 3;

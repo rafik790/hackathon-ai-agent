@@ -18,7 +18,7 @@ import io.fabric8.kubernetes.client.dsl.base.ResourceDefinitionContext;
 import java.util.List;
 import java.util.Optional;
 import java.util.function.Supplier;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 
 /**
@@ -29,7 +29,7 @@ import org.springframework.stereotype.Component;
  * client and its configuration are not changed.
  */
 @Component
-@ConditionalOnBooleanProperty(name = "agent.investigation.enabled")
+@Conditional(AgentToolsCondition.class)
 public class AgentKubernetesReader {
 
     private final KubernetesClient client;

@@ -16,7 +16,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
 import java.util.Objects;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
+import org.springframework.context.annotation.Conditional;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 
@@ -25,7 +25,7 @@ import org.springframework.context.annotation.Configuration;
  * read; in particular, permissions are inspected and never changed.
  */
 @Configuration(proxyBeanMethods = false)
-@ConditionalOnBooleanProperty(name = "agent.investigation.enabled")
+@Conditional(AgentToolsCondition.class)
 public class ClusterTools {
 
     static final int MAX_EVENTS = 20;

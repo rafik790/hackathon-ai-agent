@@ -223,6 +223,7 @@ kubectl auth can-i list pipelineruns.tekton.dev -n <tekton-namespace> --as=syste
 | `LOGGING_STRUCTURED_FORMAT_CONSOLE` | — | `ecs`, `logstash` or `gelf` for JSON logs |
 | `HEALTH_SHOW_DETAILS` | `always` | Actuator health details (`never` to hide) |
 | `AGENT_PATTERNS_ENABLED` | `false` | User-triggered failure pattern analysis; see "Failure pattern analysis" |
+| `INTERACTIVE_RELIABILITY_AGENT_ENABLED` | `false` | Interactive reliability agent; see "Interactive reliability agent" |
 
 ## 10. Build and test
 
@@ -838,6 +839,97 @@ curl http://localhost:8080/api/v1/failure-pattern-analyses/1
 ```
 
 A custom `to` in the future is shortened to now; `from` is inclusive and `to` exclusive.
+
+## Interactive reliability agent (Phase 4)
+
+Users ask questions in natural language on the Reliability Agent page ("Which PipelineRuns failed because of image
+pull errors?", "Why did this deployment failure happen again after resolution?"). The agent investigates with
+read-only backend tools through the LLM provider's **native tool calling** and answers with facts, conclusions,
+recommendations and missing evidence. It only answers questions users ask; there is no schedule. Disabled by default:
+set `INTERACTIVE_RELIABILITY_AGENT_ENABLED=true` (needs `AI_ENABLED=true` with `AI_PROVIDER=anthropic`; the mock
+provider answers without calling tools).
+
+### How it works
+
+1. `POST /api/v1/reliability-agent/conversations` stores the question as `PENDING`; a worker thread picks it up.
+2. The runner sends the question, earlier answers of the conversation and the tool definitions (strict JSON schemas)
+   to the model (`LlmProvider.converse`, Anthropic `tools` / `tool_use` / `tool_result`).
+3. The model answers or asks for tools. Each requested tool is validated by `ReliabilityToolRegistry`: unknown tools,
+   unknown or missing arguments, wrong types, values outside their pattern, range or allowed set, and namespaces that
+   are not monitored are refused; repeated identical calls and calls beyond the budget are refused too. Valid calls
+   run, their results are redacted (`LogSanitizer`) and bounded, and go back to the model, numbered
+   (`[tool call 3] ...`). Failures and refusals go back as errors.
+4. The loop ends with the model's final answer or a limit: `max-iterations` questions to the model (the last one
+   forbids tools and asks for the answer), `max-tool-calls` executed tools, `timeout-seconds` (checked between steps),
+   the daily AI quota (reserved before every request) or a provider error.
+5. The final JSON answer is validated: a fact must cite at least one successful tool call, otherwise it becomes an
+   "Unverified" conclusion; without successful tool calls the answer says it is not backed by evidence; destructive
+   recommendations are removed. Links to runs come from tool results, never from the model's text.
+
+Every tool call is stored with its arguments (names and filters, redacted), status (`SUCCEEDED`, `FAILED`,
+`REJECTED`), a redacted result summary (log text is not stored) and its duration.
+
+### Tools (all read-only)
+
+| Tool | Source |
+|---|---|
+| `search_pipeline_runs`, `search_failed_task_runs` | Fixed, parameterized database queries (status, AI category, resolution status, words, age; at most 20 results) |
+| `get_pipeline_run_details`, `get_task_run_details`, `get_task_run_logs` | The agent investigation's tools (cluster and stored data; logs redacted) |
+| `inspect_service_account_permissions`, `inspect_deployment_status`, `get_related_kubernetes_events` | The agent investigation's tools (get/list only) |
+| `get_failure_analysis` | `FailureAnalysisQueryService.latestOfTaskRun` |
+| `get_failure_patterns` | Latest completed Failure Pattern Analysis |
+| `get_resolution_history` | `ResolutionService` (status and history) |
+| `compare_pipeline_runs` | Stored PipelineRuns, TaskRuns and AI categories of 2-3 runs |
+
+No tool writes, runs commands or `kubectl`, accepts SQL, changes resolution statuses or triggers pipelines. The
+Kubernetes tools need the same optional read permissions as the agent investigation
+(`docs/rbac/agent-investigation-rbac.yaml`); without them those tools report an error and the agent says what it
+could not check. No new permission is required.
+
+### Configuration
+
+| Variable | Default | Description |
+|---|---|---|
+| `INTERACTIVE_RELIABILITY_AGENT_ENABLED` | `false` | Enables the feature and the sidebar item |
+| `RELIABILITY_AGENT_MAX_ITERATIONS` | `10` | Questions to the model per user question, including the final answer |
+| `RELIABILITY_AGENT_MAX_TOOL_CALLS` | `10` | Executed tools per user question |
+| `RELIABILITY_AGENT_TIMEOUT_SECONDS` | `60` | Total duration of one answer |
+| `RELIABILITY_AGENT_MAX_TOOL_RESULT_CHARS` / `_MAX_STORED_RESULT_CHARS` | `6000` / `2000` | Tool result size for the model / for storage and the UI |
+| `RELIABILITY_AGENT_MAX_CONTEXT_CHARS` | `40000` | Conversation size; older tool results are shortened beyond it |
+| `RELIABILITY_AGENT_MAX_QUESTION_CHARS` | `2000` | Question length |
+| `RELIABILITY_AGENT_POLL_INTERVAL_MS` / `_LEASE_SECONDS` | `1000` / `600` | Worker poll interval; a running answer older than the lease is failed |
+
+### Database (V8)
+
+`reliability_conversation` (title, message count), `reliability_message` (question, status, validated answer as
+JSONB, error, iterations, tool calls, duration, provider, model, tokens, worker claim) and `reliability_tool_call`
+(tool, activity, redacted arguments as JSONB, status, bounded result summary, error, duration). Existing tables are
+unchanged.
+
+### REST API
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/v1/reliability-agent/status` | Always 200: `enabled`, `available` (with `reason`), tools and limits |
+| `POST /api/v1/reliability-agent/conversations` | Body `{"question": "..."}`; 202 `{"conversationId", "messageId", "status": "PENDING"}`. 400 missing/too long, 409 disabled or no tool-capable provider, 429 AI quota exhausted |
+| `POST /api/v1/reliability-agent/conversations/{id}/messages` | Follow-up question; 409 while the previous one is being answered |
+| `GET /api/v1/reliability-agent/conversations` | Paginated, most recently updated first |
+| `GET /api/v1/reliability-agent/conversations/{id}` | All questions with answers and tool calls |
+| `GET /api/v1/reliability-agent/conversations/{id}/status` | Status of the latest question, for polling |
+| `GET /api/v1/reliability-agent/conversations/{id}/messages` | Questions and answers |
+| `GET /api/v1/reliability-agent/conversations/{id}/tool-calls[?messageId=]` | Tool-call activity |
+
+While the feature is disabled every endpoint except `/status` answers 409.
+
+```bash
+curl -X POST http://localhost:8080/api/v1/reliability-agent/conversations -H 'Content-Type: application/json' \
+  -d '{"question": "Which PipelineRuns failed because of image pull errors?"}'
+curl http://localhost:8080/api/v1/reliability-agent/conversations/1
+```
+
+Limitations: the time limit is checked between steps, so one slow model request can exceed it (the provider's own
+timeout, `ANTHROPIC_TIMEOUT_MS`, bounds that request); the application has no user accounts, so everyone who can reach
+the API sees all conversations.
 
 ## Known limitations (Phase 1)
 

@@ -132,6 +132,21 @@ agent:
     max-prompt-chars: ${AGENT_PATTERNS_MAX_PROMPT_CHARS:60000}
     poll-interval-ms: ${AGENT_PATTERNS_POLL_INTERVAL_MS:2000}
     lease-seconds: ${AGENT_PATTERNS_LEASE_SECONDS:900}
+  # Interactive reliability agent (Phase 4): users ask questions; an LLM investigates them with read-only backend tools
+  # through native tool calling. Only runs for questions users ask; no schedule. Disabled by default. Needs AI analysis
+  # (ai.enabled) with a provider that supports tool use (anthropic; mock answers without tools), whose daily quota it
+  # uses (one invocation per step). Kubernetes tools use the same read-only permissions as the agent investigation.
+  reliability:
+    enabled: ${INTERACTIVE_RELIABILITY_AGENT_ENABLED:false}
+    max-iterations: ${RELIABILITY_AGENT_MAX_ITERATIONS:10}
+    max-tool-calls: ${RELIABILITY_AGENT_MAX_TOOL_CALLS:10}
+    timeout-seconds: ${RELIABILITY_AGENT_TIMEOUT_SECONDS:60}
+    max-tool-result-chars: ${RELIABILITY_AGENT_MAX_TOOL_RESULT_CHARS:6000}
+    max-stored-result-chars: ${RELIABILITY_AGENT_MAX_STORED_RESULT_CHARS:2000}
+    max-context-chars: ${RELIABILITY_AGENT_MAX_CONTEXT_CHARS:40000}
+    max-question-chars: ${RELIABILITY_AGENT_MAX_QUESTION_CHARS:2000}
+    poll-interval-ms: ${RELIABILITY_AGENT_POLL_INTERVAL_MS:1000}
+    lease-seconds: ${RELIABILITY_AGENT_LEASE_SECONDS:600}
 
 app:
   cors:
