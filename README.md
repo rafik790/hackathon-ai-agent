@@ -972,6 +972,52 @@ Limitations: the time limit is checked between steps, so one slow model request 
 timeout, `ANTHROPIC_TIMEOUT_MS`, bounds that request); the application has no user accounts, so everyone who can reach
 the API sees all conversations.
 
+## Overview dashboard and Kubernetes explorer
+
+| Endpoint | Description |
+|---|---|
+| `GET /api/v1/dashboard/summary` | Also returns `aiInvestigationsCompleted`: agent investigations COMPLETED within the window (by completion time), with the same namespace filter. Counted from the database, so it also works while the agent is switched off. The Overview requests the summary a second time with `from`/`to` of the previous window of the same length to show comparisons. |
+| `GET /api/v1/kubernetes/health?namespace=` | Current application workload health of **all namespaces** (default) or one: Pods by phase (Running, Pending, Failed, Succeeded, Unknown) and readiness (Ready condition; `runningNotReady`), Deployments ready vs desired with unavailable replicas, Nodes, Warning events of the last `warning-window-minutes`, top reasons and namespaces, per-namespace workloads and up to 50 unhealthy workloads (Deployments, StatefulSets, DaemonSets, Pods). Lists that cannot be read are reported per section (`error`) and in `issues` (`forbidden` for 401/403); the response is still 200. |
+| `GET /api/v1/kubernetes/health/trend?namespace=&range=24h\|7d\|30d` | Stored snapshots only (see below); empty until the first one. `collecting` says whether snapshots are being taken. |
+| `GET /api/v1/kubernetes/namespaces` | All namespaces of the cluster; the monitored namespaces with an `error` when listing namespaces is not permitted. |
+| `GET /api/v1/kubernetes/resources?type=&namespace=&search=&status=&hideTekton=&page=&size=` | One type of `pods, deployments, replicasets, statefulsets, daemonsets, services, nodes, namespaces, jobs, cronjobs, events, persistentvolumeclaims`, searched (name, namespace, attributes), filtered by status, paged (size <= 100). Unhealthy first; events newest first. `nodes` and `namespaces` are cluster-scoped (`clusterScoped: true`) and ignore `namespace`. `complete: false` when a list was capped or a page could not be read, with `error`. |
+| `GET /api/v1/kubernetes/resources/detail?type=&namespace=&name=` | Status fields, conditions, containers (Pods: state, reason, exit codes, restarts; no env, args or mounts), up to 30 labels and up to 10 related events. 404 when not found. |
+
+**Tekton exclusion.** Pods that execute Tekton runs are left out of application health and counted in `tektonExcluded`;
+the resources are never changed. They are recognized from structured metadata only (`TektonPods`): an ownerReference
+of kind `TaskRun` with apiVersion `tekton.dev/*`, the `tekton.dev/taskRun` label, or the affinity-assistant labels
+`app.kubernetes.io/component=affinity-assistant` + `app.kubernetes.io/part-of=tekton-pipelines`. Tekton's own controller
+and webhook Pods are application workloads and stay included. Warning events about TaskRuns, PipelineRuns or Tekton
+Pods are excluded from warnings. In the explorer, Tekton Pods are marked and can be hidden (`hideTekton`). CI/CD health
+stays on the Pipeline Runs, Task Runs and Failure pages.
+
+**Requests and caching.** `ClusterInventory` keeps one paged list (`limit` = `page-size`, following `continue`) per
+type and namespace for `cache-seconds`; the Overview, the explorer, details and the snapshot collector share it, and a
+per-list lock keeps concurrent requests from listing twice. A list stops at `max-items` and is then reported incomplete.
+Errors are cached for at most 10 seconds. Only `list` requests are sent; details come from the same lists.
+
+**Health history.** With `monitoring.enabled` and `cluster-inspection.history-enabled`, `ClusterHealthCollector` stores
+one snapshot every `history-interval-ms` (default 5 minutes) into `cluster_health_snapshot` (V9): cluster totals plus
+per-namespace counts as JSON. A snapshot is skipped when Pods cannot be read and marked `incomplete` when another list
+could not be read. Rows older than `history-retention-days` (30) are deleted. Trends are never estimated.
+
+| Property | Env var | Default |
+|---|---|---|
+| `cluster-inspection.cache-seconds` | `CLUSTER_INSPECTION_CACHE_SECONDS` | 30 |
+| `cluster-inspection.page-size` | `CLUSTER_INSPECTION_PAGE_SIZE` | 500 |
+| `cluster-inspection.max-items` | `CLUSTER_INSPECTION_MAX_ITEMS` | 5000 |
+| `cluster-inspection.warning-window-minutes` | `CLUSTER_INSPECTION_WARNING_WINDOW_MINUTES` | 60 |
+| `cluster-inspection.history-enabled` | `CLUSTER_HEALTH_HISTORY_ENABLED` | true |
+| `cluster-inspection.history-interval-ms` | `CLUSTER_HEALTH_HISTORY_INTERVAL_MS` | 300000 |
+| `cluster-inspection.history-retention-days` | `CLUSTER_HEALTH_HISTORY_RETENTION_DAYS` | 30 |
+
+**RBAC.** Cluster-wide lists need a ClusterRole for the existing `cicd-agent` ServiceAccount:
+`docs/rbac/kubernetes-explorer-rbac.yaml` (verb `list` only on pods, events, nodes, namespaces, services,
+persistentvolumeclaims, apps deployments/replicasets/statefulsets/daemonsets and batch jobs/cronjobs; no Secrets, no
+ConfigMaps, no `get`, `watch`, logs, exec or write verbs). Review and apply it yourself. Without it, "All namespaces"
+reports the missing permission per section, and one namespace works where a namespace Role grants `list`. The
+reliability agent's `inspect_kubernetes_resources` tool is unchanged and still limited to monitored namespaces.
+
 ## Known limitations (Phase 1)
 
 * Polling only; changes are seen with up to one polling interval of delay. Runs created and pruned

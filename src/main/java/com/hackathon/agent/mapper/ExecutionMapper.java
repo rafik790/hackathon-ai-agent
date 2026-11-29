@@ -51,6 +51,18 @@ public final class ExecutionMapper {
                 m.taskFailureRate(), resolutionCounts);
     }
 
+    /**
+     * @param resolutionCounts          the failed TaskRuns of the same window by resolution status
+     * @param aiInvestigationsCompleted agent investigations completed within the same window
+     */
+    public static DashboardSummaryResponse toResponse(ReliabilityMetrics m, Map<ResolutionStatus, Long> resolutionCounts,
+                                                      long aiInvestigationsCompleted) {
+        return new DashboardSummaryResponse(m.from(), m.to(), m.totalExecutions(), m.successfulExecutions(),
+                m.failedExecutions(), m.runningExecutions(), m.unknownExecutions(), m.successRate(),
+                m.failureRate(), m.averageDurationMs(), m.p95DurationMs(), m.totalTaskRuns(), m.failedTaskRuns(),
+                m.taskFailureRate(), resolutionCounts, aiInvestigationsCompleted);
+    }
+
     public static TrendResponse toResponse(TimeRange range, List<TrendPoint> points) {
         return new TrendResponse(range.from(), range.to(), range.granularity(), points.stream()
                 .map(p -> new TrendResponse.Point(p.bucketStart(), p.total(), p.succeeded(), p.failed(), p.running(),

@@ -1,0 +1,169 @@
+> Task :clean
+> Task :compileJava
+> Task :processResources
+> Task :classes
+> Task :resolveMainClassName
+> Task :bootJar
+> Task :jar SKIPPED
+> Task :assemble
+
+> Task :compileTestJava
+Note: F:\interrait\hackathon\workspace\hackathon-ai-agent\src\test\java\com\hackathon\agent\investigation\agent\AgentReportValidatorTest.java uses unchecked or unsafe operations.
+Note: Recompile with -Xlint:unchecked for details.
+
+> Task :processTestResources
+> Task :testClasses
+OpenJDK 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+> Task :test
+
+PostgresIntegrationTest > collectsIdempotentlyAndServesMetricsOnPostgres() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > failedAnalysisCanBeRequestedAgain() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > manualRequestIsQueuedAndNeverDuplicated() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > expiredLogsAreNotUsed() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > analysisThatAlwaysLosesItsWorkerIsGivenUp() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > deletingAnalysesDoesNotFreeQuota() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > overallHealthDoesNotDependOnTheProvider() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > everyInvocationCountsIncludingRetriesAndFailures() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > onlyFinishedRecentEvidenceIsAnalysed() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > transientErrorsAreRetriedWithBackoffAndThenGivenUp() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > forcedReanalysisConsumesQuota() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > healthShowsAnExhaustedQuota() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > concurrentInstancesCreateOnlyOneAnalysis() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > reservationIsCommittedBeforeTheCall() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > fabricatedAnalysisIsStoredAsInsufficientEvidence() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > onlyOneOfManyConcurrentWorkersGetsAnAnalysis() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > forceDoesNotBypassTheQuota() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > listsFiltersSortsAndPaginates() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > manualRequestIsRejectedWhenTheQuotaIsExhausted() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > forcedReanalysisCreatesANewRevision() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > concurrentCyclesOfSeveralInstancesNeverExceedTheLimit() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > retriesStopAtTheLimitWithoutLosingAttempts() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > analysisOfADisappearedWorkerIsProcessedAgainAfterItsLease() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > permanentErrorIsFinal() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > listsAreStoredAsJsonb() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > quotaWindowIsRolling() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > newVersionDoesNotReanalyseAutomatically() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > scheduledAnalysesStopAtTheLimitAndContinueWhenQuotaBecomesAvailable() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > noTransactionIsOpenWhileTheProviderIsCalled() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > deletingEvidenceDeletesItsAnalysis() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > contextContainsEverythingKnownAboutTheFailure() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > evidenceStillBeingCollectedCannotBeAnalysed() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > contextIsBoundedAndKeepsTheEndOfLogs() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > invalidAnswersCount() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > retryCanSucceedAndTokensOfAllAttemptsAreSummed() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > analysesEvidenceOnce() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > genericAnswerToACompilerErrorIsStoredConsistently() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > releasedAnalysisDoesNotLoseAnAttempt() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > schemaRejectsInconsistentRows() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > acceptedRequestWaitsWhenTheQuotaIsUsedUpBeforeItIsProcessed() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > rejectsInvalidRequests() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > nothingSecretReachesTheProvider() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > storedBuildLogReachesTheModelAndItsConclusionIsKept() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > contextNamesWhatIsMissing() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > shutdownDoesNotGiveReservedQuotaBack() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > concurrentWorkersNeverExceedTheLimit() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > servesAnalyses() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > sameEvidenceAndVersionIsUnique() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > quotaIsSeparatePerProviderAndFreeProvidersAreExempt() SKIPPED
+
+PostgresFailureAnalysisIntegrationTest > batchIsBounded() SKIPPED
+
+2026-11-29T07:38:14.226Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.226Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Shutdown initiated...
+2026-11-29T07:38:14.226Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-1 - Shutdown completed.
+2026-11-29T07:38:14.241Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.241Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-2 - Shutdown initiated...
+2026-11-29T07:38:14.241Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-2 - Shutdown completed.
+2026-11-29T07:38:14.257Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.257Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-3 - Shutdown initiated...
+2026-11-29T07:38:14.257Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-3 - Shutdown completed.
+2026-11-29T07:38:14.257Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.257Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-4 - Shutdown initiated...
+2026-11-29T07:38:14.273Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-4 - Shutdown completed.
+2026-11-29T07:38:14.273Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.273Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-5 - Shutdown initiated...
+2026-11-29T07:38:14.288Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-5 - Shutdown completed.
+2026-11-29T07:38:14.335Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.335Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-6 - Shutdown initiated...
+2026-11-29T07:38:14.335Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-6 - Shutdown completed.
+2026-11-29T07:38:14.351Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.351Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-7 - Shutdown initiated...
+2026-11-29T07:38:14.351Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-7 - Shutdown completed.
+2026-11-29T07:38:14.366Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.366Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-8 - Shutdown initiated...
+2026-11-29T07:38:14.366Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-8 - Shutdown completed.
+2026-11-29T07:38:14.382Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.382Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-9 - Shutdown initiated...
+2026-11-29T07:38:14.382Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-9 - Shutdown completed.
+2026-11-29T07:38:14.398Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.398Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-10 - Shutdown initiated...
+2026-11-29T07:38:14.398Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-10 - Shutdown completed.
+2026-11-29T07:38:14.398Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.414Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-11 - Shutdown initiated...
+2026-11-29T07:38:14.414Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-11 - Shutdown completed.
+2026-11-29T07:38:14.414Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.414Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-12 - Shutdown initiated...
+2026-11-29T07:38:14.429Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-12 - Shutdown completed.
+2026-11-29T07:38:14.429Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.429Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-13 - Shutdown initiated...
+2026-11-29T07:38:14.445Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-13 - Shutdown completed.
+2026-11-29T07:38:14.445Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] j.LocalContainerEntityManagerFactoryBean : Closing JPA EntityManagerFactory for persistence unit 'default'
+2026-11-29T07:38:14.445Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-14 - Shutdown initiated...
+2026-11-29T07:38:14.445Z  INFO 3464 --- [hackathon-ai-agent] [ionShutdownHook] com.zaxxer.hikari.HikariDataSource       : HikariPool-14 - Shutdown completed.
+
+> Task :check
+> Task :build
+
+[Incubating] Problems report is available at: file:///F:/interrait/hackathon/workspace/hackathon-ai-agent/build/reports/problems/problems-report.html
+
+BUILD SUCCESSFUL in 4m 30s
+8 actionable tasks: 8 executed
+Consider enabling configuration cache to speed up this build: https://docs.gradle.org/9.8.0/userguide/configuration_cache_enabling.html

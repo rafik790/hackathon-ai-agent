@@ -1,0 +1,42 @@
+# OPTIONAL REFERENCE - read-only, cluster-wide permissions for the Overview's Kubernetes health and the Kubernetes page
+# (/api/v1/kubernetes/*). Review and apply this yourself; nothing is applied automatically.
+#
+# Why cluster-wide: the Overview aggregates application workloads of ALL namespaces, and the Kubernetes page lists
+# resources across namespaces. Listing across namespaces needs a ClusterRole; a Role per namespace is not enough.
+# Without it, "All namespaces" reports "not permitted" for the affected lists and a single namespace still works when
+# a namespace Role grants list there.
+#
+# Only "list": details are served from the same lists, so "get" is not needed. No "watch", no write verbs, no
+# Secrets, no ConfigMaps, no pods/log, no pods/exec.
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRole
+metadata:
+  name: cicd-agent-cluster-reader
+rules:
+  # Health summary and explorer: Pods (phase, readiness), Events (warnings), Nodes, Namespaces (namespace selector),
+  # Services and PersistentVolumeClaims (explorer).
+  - apiGroups: [""]
+    resources: ["pods", "events", "nodes", "namespaces", "services", "persistentvolumeclaims"]
+    verbs: ["list"]
+  # Deployment readiness, unhealthy StatefulSets and DaemonSets, ReplicaSets in the explorer.
+  - apiGroups: ["apps"]
+    resources: ["deployments", "replicasets", "statefulsets", "daemonsets"]
+    verbs: ["list"]
+  # Explorer: Jobs and CronJobs.
+  - apiGroups: ["batch"]
+    resources: ["jobs", "cronjobs"]
+    verbs: ["list"]
+---
+apiVersion: rbac.authorization.k8s.io/v1
+kind: ClusterRoleBinding
+metadata:
+  name: cicd-agent-cluster-reader
+subjects:
+  - kind: ServiceAccount
+    name: cicd-agent            # the application's existing ServiceAccount
+    namespace: hackathon
+roleRef:
+  apiGroup: rbac.authorization.k8s.io
+  kind: ClusterRole
+  name: cicd-agent-cluster-reader

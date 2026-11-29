@@ -148,6 +148,18 @@ agent:
     poll-interval-ms: ${RELIABILITY_AGENT_POLL_INTERVAL_MS:1000}
     lease-seconds: ${RELIABILITY_AGENT_LEASE_SECONDS:600}
 
+# Read-only Kubernetes health and resource explorer (Overview, Kubernetes page). List requests only, through the
+# application's Kubernetes client; lists are shared and cached. Needs list permission (docs/rbac/kubernetes-explorer-rbac.yaml).
+cluster-inspection:
+  cache-seconds: ${CLUSTER_INSPECTION_CACHE_SECONDS:30}
+  page-size: ${CLUSTER_INSPECTION_PAGE_SIZE:500}
+  max-items: ${CLUSTER_INSPECTION_MAX_ITEMS:5000}
+  warning-window-minutes: ${CLUSTER_INSPECTION_WARNING_WINDOW_MINUTES:60}
+  # A health snapshot of the whole cluster at an interval, for the Overview trend (also needs monitoring.enabled).
+  history-enabled: ${CLUSTER_HEALTH_HISTORY_ENABLED:true}
+  history-interval-ms: ${CLUSTER_HEALTH_HISTORY_INTERVAL_MS:300000}
+  history-retention-days: ${CLUSTER_HEALTH_HISTORY_RETENTION_DAYS:30}
+
 app:
   cors:
     # Comma-separated list of allowed frontend origins, e.g. http://localhost:4200

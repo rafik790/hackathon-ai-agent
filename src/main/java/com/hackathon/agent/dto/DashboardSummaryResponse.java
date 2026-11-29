@@ -27,7 +27,20 @@ public record DashboardSummaryResponse(
         @Schema(description = "The failed TaskRuns of the window by resolution status; every status is present and they add up "
                 + "to failedTaskRuns. A failed TaskRun without a resolution record counts as OPEN.",
                 example = "{\"OPEN\": 10, \"INVESTIGATING\": 3, \"FIX_IN_PROGRESS\": 2, \"RESOLVED\": 3, \"REOPENED\": 0}")
-        Map<ResolutionStatus, Long> failedTaskRunsByResolution) {
+        Map<ResolutionStatus, Long> failedTaskRunsByResolution,
+        @Schema(description = "Agent investigations COMPLETED within the window (by completion time), in the namespace if one "
+                + "is given; null when not counted", example = "4")
+        Long aiInvestigationsCompleted) {
+
+    /** A summary with resolution counts and without the investigation count. */
+    public DashboardSummaryResponse(Instant from, Instant to, long totalExecutions, long successfulExecutions, long failedExecutions,
+                                    long runningExecutions, long unknownExecutions, double successRate, double failureRate,
+                                    Long averageDurationMs, Long p95DurationMs, long totalTaskRuns, long failedTaskRuns,
+                                    double taskFailureRate, Map<ResolutionStatus, Long> failedTaskRunsByResolution) {
+        this(from, to, totalExecutions, successfulExecutions, failedExecutions, runningExecutions, unknownExecutions, successRate,
+                failureRate, averageDurationMs, p95DurationMs, totalTaskRuns, failedTaskRuns, taskFailureRate,
+                failedTaskRunsByResolution, null);
+    }
 
     /** A summary without resolution counts, which are then all zero. */
     public DashboardSummaryResponse(Instant from, Instant to, long totalExecutions, long successfulExecutions, long failedExecutions,
@@ -35,7 +48,7 @@ public record DashboardSummaryResponse(
                                     Long averageDurationMs, Long p95DurationMs, long totalTaskRuns, long failedTaskRuns,
                                     double taskFailureRate) {
         this(from, to, totalExecutions, successfulExecutions, failedExecutions, runningExecutions, unknownExecutions, successRate,
-                failureRate, averageDurationMs, p95DurationMs, totalTaskRuns, failedTaskRuns, taskFailureRate, zeroCounts());
+                failureRate, averageDurationMs, p95DurationMs, totalTaskRuns, failedTaskRuns, taskFailureRate, zeroCounts(), null);
     }
 
     private static Map<ResolutionStatus, Long> zeroCounts() {
