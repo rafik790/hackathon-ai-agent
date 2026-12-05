@@ -6,7 +6,7 @@ import com.hackathon.agent.enums.ExecutionStatus;
 import com.hackathon.agent.exception.ConflictException;
 import com.hackathon.agent.exception.InvalidRequestException;
 import com.hackathon.agent.exception.ResourceNotFoundException;
-import com.hackathon.agent.investigation.model.AgentReport.Team;
+import com.hackathon.agent.ai.investigate.model.AgentReport.Team;
 import com.hackathon.agent.repository.PipelineRunRepository;
 import com.hackathon.agent.repository.TaskRunRepository;
 import com.hackathon.agent.resolution.api.ResolutionDtos.PipelineTaskRunSummary;

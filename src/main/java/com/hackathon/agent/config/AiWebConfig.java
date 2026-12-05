@@ -1,8 +1,8 @@
 package com.hackathon.agent.config;
 
-import com.hackathon.agent.ai.model.AnalysisStatus;
-import com.hackathon.agent.ai.model.FailureCategory;
-import com.hackathon.agent.ai.model.Severity;
+import com.hackathon.agent.ai.analysis.model.AnalysisStatus;
+import com.hackathon.agent.ai.analysis.model.FailureCategory;
+import com.hackathon.agent.ai.analysis.model.Severity;
 import java.util.Locale;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.format.FormatterRegistry;

@@ -1,7 +1,7 @@
 package com.hackathon.agent.support;
 
-import com.hackathon.agent.ai.model.FailureContext;
-import com.hackathon.agent.config.AiProperties;
+import com.hackathon.agent.ai.analysis.model.FailureContext;
+import com.hackathon.agent.config.ai.AiProperties;
 import com.hackathon.agent.enums.ExecutionStatus;
 import com.hackathon.agent.evidence.model.ContainerRunState;
 import com.hackathon.agent.evidence.model.ContainerType;

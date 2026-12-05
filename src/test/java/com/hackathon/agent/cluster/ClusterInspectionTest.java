@@ -13,7 +13,7 @@ import com.hackathon.agent.config.MonitoringProperties;
 import com.hackathon.agent.evidence.sanitizer.LogSanitizer;
 import com.hackathon.agent.exception.InvalidRequestException;
 import com.hackathon.agent.exception.ResourceNotFoundException;
-import com.hackathon.agent.reliability.tool.KubernetesResourceType;
+import com.hackathon.agent.kubernetes.KubernetesResourceType;
 import io.fabric8.kubernetes.api.model.ContainerStateWaitingBuilder;
 import io.fabric8.kubernetes.api.model.Event;
 import io.fabric8.kubernetes.api.model.EventBuilder;
