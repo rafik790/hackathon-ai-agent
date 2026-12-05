@@ -1,7 +1,7 @@
 package com.hackathon.agent.cluster;
 
 import com.hackathon.agent.config.KubernetesProperties;
-import com.hackathon.agent.reliability.tool.KubernetesResourceType;
+import com.hackathon.agent.kubernetes.KubernetesResourceType;
 import io.fabric8.kubernetes.api.model.HasMetadata;
 import io.fabric8.kubernetes.api.model.KubernetesResourceList;
 import io.fabric8.kubernetes.api.model.ListOptions;

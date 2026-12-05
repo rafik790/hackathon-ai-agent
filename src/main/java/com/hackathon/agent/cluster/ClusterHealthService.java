@@ -1,11 +1,11 @@
 package com.hackathon.agent.cluster;
 
-import static com.hackathon.agent.reliability.tool.KubernetesResourceType.DAEMONSETS;
-import static com.hackathon.agent.reliability.tool.KubernetesResourceType.DEPLOYMENTS;
-import static com.hackathon.agent.reliability.tool.KubernetesResourceType.EVENTS;
-import static com.hackathon.agent.reliability.tool.KubernetesResourceType.NODES;
-import static com.hackathon.agent.reliability.tool.KubernetesResourceType.PODS;
-import static com.hackathon.agent.reliability.tool.KubernetesResourceType.STATEFULSETS;
+import static com.hackathon.agent.kubernetes.KubernetesResourceType.DAEMONSETS;
+import static com.hackathon.agent.kubernetes.KubernetesResourceType.DEPLOYMENTS;
+import static com.hackathon.agent.kubernetes.KubernetesResourceType.EVENTS;
+import static com.hackathon.agent.kubernetes.KubernetesResourceType.NODES;
+import static com.hackathon.agent.kubernetes.KubernetesResourceType.PODS;
+import static com.hackathon.agent.kubernetes.KubernetesResourceType.STATEFULSETS;
 
 import com.hackathon.agent.cluster.ClusterInventory.Listing;
 import com.hackathon.agent.cluster.api.ClusterDtos.ClusterHealth;
@@ -19,7 +19,7 @@ import com.hackathon.agent.cluster.api.ClusterDtos.PodSummary;
 import com.hackathon.agent.cluster.api.ClusterDtos.UnhealthyWorkload;
 import com.hackathon.agent.cluster.api.ClusterDtos.WarningSummary;
 import com.hackathon.agent.evidence.sanitizer.LogSanitizer;
-import com.hackathon.agent.reliability.tool.KubernetesResourceType;
+import com.hackathon.agent.kubernetes.KubernetesResourceType;
 import io.fabric8.kubernetes.api.model.Event;
 import io.fabric8.kubernetes.api.model.Node;
 import io.fabric8.kubernetes.api.model.Pod;

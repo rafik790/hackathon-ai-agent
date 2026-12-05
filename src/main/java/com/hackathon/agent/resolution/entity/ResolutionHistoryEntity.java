@@ -1,6 +1,6 @@
 package com.hackathon.agent.resolution.entity;
 
-import com.hackathon.agent.investigation.model.AgentReport.Team;
+import com.hackathon.agent.ai.investigate.model.AgentReport.Team;
 import com.hackathon.agent.resolution.model.ResolutionStatus;
 import jakarta.persistence.Column;
 import jakarta.persistence.Entity;

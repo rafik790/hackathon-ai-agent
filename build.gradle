@@ -21,7 +21,14 @@ repositories {
 ext {
     fabric8Version = '7.9.0'
     springdocVersion = '3.2.0'
-    anthropicVersion = '3.3.0'
+    // Spring AI 2.0.x is built against Spring Boot 4.1 (2.1.x needs Boot 4.2).
+    springAiVersion = '2.0.3'
+}
+
+dependencyManagement {
+    imports {
+        mavenBom "org.springframework.ai:spring-ai-bom:${springAiVersion}"
+    }
 }
 
 configurations {
@@ -39,7 +46,10 @@ dependencies {
     implementation "io.fabric8:kubernetes-client:${fabric8Version}"
     implementation "org.springdoc:springdoc-openapi-starter-webmvc-ui:${springdocVersion}"
 
-    implementation("com.anthropic:anthropic-java:${anthropicVersion}") {
+    // Spring AI ChatClient and the Anthropic chat model (official Anthropic Java SDK underneath). The model is created
+    // by config.ai.AiChatConfig from the existing ai.* properties, so the Spring AI starter (auto-configuration) is not used.
+    implementation('org.springframework.ai:spring-ai-client-chat')
+    implementation('org.springframework.ai:spring-ai-anthropic') {
         // Same classes as springdoc's swagger-annotations-jakarta; only one of them may be on the classpath.
         exclude group: 'io.swagger.core.v3', module: 'swagger-annotations'
     }
