@@ -9,9 +9,10 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import com.hackathon.agent.ai.investigate.service.AgentInvestigationRunner;
 import com.hackathon.agent.ai.investigate.service.AgentInvestigationService;
 import com.hackathon.agent.ai.investigate.service.AgentInvestigationWorker;
-import com.hackathon.agent.kubernetes.tool.AgentKubernetesReader;
-import com.hackathon.agent.kubernetes.tool.AgentTool;
-import com.hackathon.agent.ai.investigate.tool.AgentToolRegistry;
+import com.hackathon.agent.kubernetes.AgentKubernetesReader;
+import com.hackathon.agent.tool.ToolGuard;
+import com.hackathon.agent.tool.kubernetes.ClusterTools;
+import org.springframework.ai.tool.ToolCallbackProvider;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -40,8 +41,9 @@ class AgentInvestigationDisabledTest {
         assertThat(context.getBeansOfType(AgentInvestigationService.class)).isEmpty();
         assertThat(context.getBeansOfType(AgentInvestigationWorker.class)).isEmpty();
         assertThat(context.getBeansOfType(AgentInvestigationRunner.class)).isEmpty();
-        assertThat(context.getBeansOfType(AgentToolRegistry.class)).isEmpty();
-        assertThat(context.getBeansOfType(AgentTool.class)).isEmpty();
+        assertThat(context.getBeansOfType(ToolGuard.class)).isEmpty();
+        assertThat(context.getBeansOfType(ToolCallbackProvider.class)).isEmpty();
+        assertThat(context.getBeansOfType(ClusterTools.class)).isEmpty();
         assertThat(context.getBeansOfType(AgentKubernetesReader.class)).isEmpty();
     }
 

@@ -5,6 +5,7 @@ import com.hackathon.agent.support.AiFixtures;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.hamcrest.Matchers.hasSize;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
@@ -43,8 +44,8 @@ import com.hackathon.agent.ai.investigate.repository.AgentInvestigationRepositor
 import com.hackathon.agent.ai.investigate.repository.AgentInvestigationStepRepository;
 import com.hackathon.agent.ai.investigate.service.AgentInvestigationStore;
 import com.hackathon.agent.ai.investigate.service.AgentInvestigationWorker;
-import com.hackathon.agent.kubernetes.tool.AgentKubernetesReader;
-import com.hackathon.agent.kubernetes.tool.AgentToolException;
+import com.hackathon.agent.kubernetes.AgentKubernetesReader;
+import com.hackathon.agent.tool.AgentToolException;
 import com.hackathon.agent.kubernetes.TektonResourceClient;
 import com.hackathon.agent.repository.PipelineRunRepository;
 import com.hackathon.agent.repository.TaskRunRepository;
@@ -62,7 +63,9 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -77,10 +80,14 @@ import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
+import org.springframework.ai.chat.messages.AssistantMessage.ToolCall;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 
 /**
  * Investigations through the full application context and the V5 schema. The LLM and Kubernetes are mocked; no
- * cluster, provider or network is needed. Runs on H2 unless AGENT_TEST_DB_URL points to another database.
+ * cluster, provider or network is needed. The scripted model answers like a real one: tool calls as native tool calls
+ * of a conversation, the final report as a structured answer. Runs on H2 unless AGENT_TEST_DB_URL points to another database.
  */
 @SpringBootTest(properties = {
         "ai.enabled=true", "ai.provider=mock", "ai.analysis.initial-delay-ms=86400000", "ai.analysis.daily-limit=50",
@@ -124,6 +131,8 @@ class AgentInvestigationIntegrationTest {
     @Autowired
     JdbcTemplate jdbc;
     @Autowired
+    com.hackathon.agent.tool.ToolGuard guard;
+    @Autowired
     FailureEvidenceRepository evidenceRepository;
     @Autowired
     ContainerEvidenceRepository containerRepository;
@@ -131,8 +140,15 @@ class AgentInvestigationIntegrationTest {
     ContainerLogRepository logRepository;
 
     Instant now = START;
+    /** Script of the model: {@link Turn}s with tool calls, report JSON strings, exceptions to throw. */
     final Deque<Object> answers = new ArrayDeque<>();
-    final List<AiRequest> requests = new ArrayList<>();
+    /** What the model saw in each call, in order: the conversation of a tool turn or the report request. */
+    final List<String> requests = new ArrayList<>();
+    final List<AiRequest> reportRequests = new ArrayList<>();
+
+    /** A model turn that calls one tool. */
+    record Turn(String text, ToolCall call) {
+    }
     PipelineRunEntity run;
     TaskRunEntity failedTask;
 
@@ -143,15 +159,32 @@ class AgentInvestigationIntegrationTest {
         when(provider.name()).thenReturn("test-provider");
         when(provider.model()).thenReturn("test-model");
         when(provider.consumesQuota()).thenReturn(true);
+        when(provider.converse(any(), any(), any(), anyBoolean(), anyBoolean())).thenAnswer(call -> {
+            List<Message> messages = call.getArgument(1);
+            requests.add(text(messages));
+            assertThat((Boolean) call.getArgument(4)).as("one tool per turn").isTrue();
+            Object next = answers.peek();
+            if (next instanceof RuntimeException e) {
+                answers.poll();
+                throw e;
+            }
+            if (next instanceof Turn turn) {
+                answers.poll();
+                return AiFixtures.response(turn.text(), List.of(turn.call()), "test-provider", "test-model", new AiUsage(100, 20));
+            }
+            // A report (or nothing) is next: the model stops calling tools.
+            return AiFixtures.response("I have enough evidence.", "test-provider", "test-model", new AiUsage(100, 20));
+        });
         when(provider.generate(any())).thenAnswer(call -> {
-            requests.add(call.getArgument(0));
+            AiRequest request = call.getArgument(0);
+            requests.add(request.userPrompt());
+            reportRequests.add(request);
+            while (answers.peek() instanceof Turn) {
+                answers.poll();
+            }
             Object next = answers.isEmpty() ? finalReport("Nothing left to ask", 0.2) : answers.poll();
             if (next instanceof RuntimeException e) {
                 throw e;
-            }
-            if (next instanceof Runnable sideEffect) {
-                sideEffect.run();
-                next = answers.poll();
             }
             return AiFixtures.response((String) next, "test-provider", "test-model", new AiUsage(100, 20));
         });
@@ -220,6 +253,31 @@ class AgentInvestigationIntegrationTest {
     // ---------------------------------------------------------------- the agent loop
 
     @Test
+    void theInvestigationIsOfferedOnlyItsApprovedToolsAmongThoseDiscovered() {
+        // Discovered from the @Tool methods of the shared components (the reliability agent is disabled here).
+        assertThat(guard.definedTools()).containsExactlyInAnyOrder("get_pipelinerun_details", "get_previous_successful_pipelinerun",
+                "get_taskrun_details", "get_taskrun_logs", "get_pod_events", "get_deployment_status", "get_serviceaccount_details",
+                "inspect_kubernetes_resources");
+        assertThat(guard.approved(com.hackathon.agent.ai.investigate.service.AgentInvestigationRunner.TOOLS))
+                .extracting(tool -> tool.getToolDefinition().name())
+                .containsExactlyElementsOf(com.hackathon.agent.ai.investigate.service.AgentInvestigationRunner.TOOLS)
+                .doesNotContain("inspect_kubernetes_resources");
+    }
+
+    @Test
+    void theModelIsOfferedTheApprovedToolsOneCallPerTurn() {
+        answers.add(report("Unknown", "UNKNOWN", 0.1));
+        startTask();
+
+        worker.processPending();
+
+        org.mockito.ArgumentCaptor<List<org.springframework.ai.tool.ToolCallback>> offered = org.mockito.ArgumentCaptor.captor();
+        verify(provider).converse(any(), any(), offered.capture(), org.mockito.ArgumentMatchers.eq(true), org.mockito.ArgumentMatchers.eq(true));
+        assertThat(offered.getValue()).extracting(tool -> tool.getToolDefinition().name())
+                .containsExactlyElementsOf(com.hackathon.agent.ai.investigate.service.AgentInvestigationRunner.TOOLS);
+    }
+
+    @Test
     void agentChoosesToolsFromEarlierResultsAndReports() throws Exception {
         String sa = "tekton-restricted-builder";
         when(reader.taskRun(NS, failedTask.getTaskRunName())).thenReturn(Optional.of(EvidenceFixtures.resource("""
@@ -251,13 +309,16 @@ class AgentInvestigationIntegrationTest {
         assertThat(investigation.getConfidence()).isEqualByComparingTo("0.9");
         assertThat(investigation.getStepCount()).isEqualTo(3);
         assertThat(investigation.getToolCallCount()).isEqualTo(2);
-        assertThat(investigation.getInputTokens()).isEqualTo(300);
+        // Two tool turns, the turn that ends the tool phase and the report.
+        assertThat(investigation.getInputTokens()).isEqualTo(400);
         assertThat(investigation.getReport().evidence()).extracting(e -> e.step()).containsExactly(1, 2);
         assertThat(investigation.getReport().unverifiedEvidence()).isEqualTo(1);
         // The second question contained the result of the first tool, so the model could find the service account.
-        assertThat(requests.get(1).userPrompt()).contains("\"serviceAccountName\":\"" + sa + "\"");
-        assertThat(requests.get(2).userPrompt()).contains("list ClusterRoleBindings is not permitted");
-        assertThat(jdbc.queryForObject("select count(*) from ai_invocation", Integer.class)).isEqualTo(3);
+        assertThat(requests.get(1)).contains("[step 1] {", "\"serviceAccountName\":\"" + sa + "\"");
+        assertThat(requests.get(2)).contains("[step 2]", "list ClusterRoleBindings is not permitted");
+        assertThat(requests.get(3)).contains("<step number=\"2\" tool=\"get_serviceaccount_details\"", "Write the final report now");
+        assertThat(reportRequests).hasSize(1);
+        assertThat(jdbc.queryForObject("select count(*) from ai_invocation", Integer.class)).isEqualTo(4);
 
         mvc.perform(get("/api/v1/agent-investigations/{id}", id))
                 .andExpect(status().isOk())
@@ -281,6 +342,8 @@ class AgentInvestigationIntegrationTest {
                 .andExpect(jsonPath("$[0].toolName").value("get_taskrun_details"))
                 .andExpect(jsonPath("$[0].status").value("SUCCEEDED"))
                 .andExpect(jsonPath("$[0].arguments.namespace").value("ci"))
+                .andExpect(jsonPath("$[0].arguments.resourceName").value(failedTask.getTaskRunName()))
+                .andExpect(jsonPath("$[0].reasoning").value("Next I read get_taskrun_details"))
                 .andExpect(jsonPath("$[1].toolName").value("get_serviceaccount_details"))
                 .andExpect(jsonPath("$[2].action").value("FINAL_REPORT"))
                 .andExpect(jsonPath("$[2].status").value("COMPLETED"));
@@ -302,7 +365,8 @@ class AgentInvestigationIntegrationTest {
         List<AgentInvestigationStepEntity> recorded = steps.findByInvestigationIdOrderByStepNumber(id);
         assertThat(recorded).extracting(AgentInvestigationStepEntity::getStatus).containsExactly(
                 StepStatus.REJECTED, StepStatus.REJECTED, StepStatus.REJECTED, StepStatus.SUCCEEDED, StepStatus.REJECTED, StepStatus.COMPLETED);
-        assertThat(recorded.get(0).getErrorMessage()).isEqualTo("Unknown tool 'kubectl_delete_pod'");
+        assertThat(recorded.get(0).getErrorMessage()).startsWith("Unknown tool 'kubectl_delete_pod'; available tools: get_pipelinerun_details");
+        assertThat(recorded.get(0).getToolName()).isNull();
         assertThat(recorded.get(1).getErrorMessage()).contains("namespace kube-system is not monitored");
         assertThat(recorded.get(2).getErrorMessage()).contains("must be a Kubernetes object name");
         assertThat(recorded.get(4).getErrorMessage()).contains("already called with the same arguments");
@@ -314,7 +378,7 @@ class AgentInvestigationIntegrationTest {
         assertThat(investigation.getToolCallCount()).isEqualTo(1);
         // Without verified evidence the confidence is limited.
         assertThat(investigation.getConfidence()).isEqualByComparingTo("0.3");
-        assertThat(requests.get(1).userPrompt()).contains("Unknown tool 'kubectl_delete_pod'");
+        assertThat(requests.get(1)).contains("[step 1] Refused: Unknown tool 'kubectl_delete_pod'");
     }
 
     @Test
@@ -347,8 +411,9 @@ class AgentInvestigationIntegrationTest {
 
         assertThat(steps.findByInvestigationIdOrderByStepNumber(id)).extracting(AgentInvestigationStepEntity::getAction)
                 .containsExactly(StepAction.INVALID, StepAction.INVALID, StepAction.FINAL_REPORT);
-        assertThat(requests.get(1).userPrompt()).contains("Invalid answer: the answer is not valid JSON");
-        assertThat(requests.get(2).userPrompt()).contains("action must be CALL_TOOL or FINAL_REPORT");
+        // requests: the tool turn that ended the tool phase, then three report requests.
+        assertThat(requests.get(2)).contains("Invalid answer: the answer is not valid JSON");
+        assertThat(requests.get(3)).contains("Invalid answer: rootCause is required");
     }
 
     @Test
@@ -364,8 +429,8 @@ class AgentInvestigationIntegrationTest {
         assertThat(investigation.getStatus()).isEqualTo(InvestigationStatus.FAILED);
         assertThat(investigation.getErrorMessage()).isEqualTo("No final report within 6 steps");
         assertThat(investigation.getStepCount()).isEqualTo(6);
-        assertThat(requests).hasSize(6);
-        assertThat(requests.getLast().userPrompt()).contains("This is the last step: answer with action FINAL_REPORT now");
+        assertThat(reportRequests).hasSize(6);
+        assertThat(requests.getLast()).contains("Write the final report now");
     }
 
     @Test
@@ -381,10 +446,12 @@ class AgentInvestigationIntegrationTest {
         AgentInvestigationEntity investigation = investigations.findById(id).orElseThrow();
         assertThat(investigation.getToolCallCount()).isEqualTo(4);
         verify(reader, times(4)).eventsOf(anyString(), anyString());
-        assertThat(requests.get(4).userPrompt()).contains("This is the last step");
-        assertThat(investigation.getStatus()).isEqualTo(InvestigationStatus.FAILED);
-        assertThat(investigation.getErrorMessage()).startsWith("No final report within the limits");
-        assertThat(steps.findByInvestigationIdOrderByStepNumber(id).getLast().getErrorMessage()).contains("budget is used up");
+        // After the budget the model is asked for the report, without tools: it cannot ask for a fifth.
+        assertThat(requests).hasSize(5);
+        assertThat(reportRequests).hasSize(1);
+        assertThat(requests.get(4)).contains("<step number=\"4\"", "Write the final report now");
+        assertThat(investigation.getStatus()).isEqualTo(InvestigationStatus.COMPLETED);
+        assertThat(steps.findByInvestigationIdOrderByStepNumber(id).getLast().getAction()).isEqualTo(StepAction.FINAL_REPORT);
     }
 
     @Test
@@ -444,7 +511,7 @@ class AgentInvestigationIntegrationTest {
 
         worker.processPending();
 
-        String prompts = String.join("\n", requests.stream().map(AiRequest::userPrompt).toList());
+        String prompts = String.join("\n", requests);
         assertThat(prompts).contains("[REDACTED]", "https://github.com/acme/demo")
                 .doesNotContain("hunter2secret").doesNotContain("abcdefghijklmnopqrstuvwxyz123").doesNotContain("plain-param-secret");
         String stored = String.join(" ", jdbc.queryForList(
@@ -491,7 +558,7 @@ class AgentInvestigationIntegrationTest {
 
         worker.processPending();
 
-        assertThat(requests.get(1).userPrompt()).contains("logs stored by evidence collection", "\"container\":\"step-deploy\"",
+        assertThat(requests.get(1)).contains("logs stored by evidence collection", "\"container\":\"step-deploy\"",
                 "\"exitCode\":1").doesNotContain("leakedtoken123");
         AgentInvestigationEntity investigation = investigations.findById(id).orElseThrow();
         assertThat(investigation.getReport().evidence()).hasSize(1);
@@ -601,15 +668,27 @@ class AgentInvestigationIntegrationTest {
                 .build();
     }
 
-    static String tool(String name, String resource) {
+    /** The argument each investigation tool takes for the object it reads. */
+    static final Map<String, String> RESOURCE_ARGUMENT = Map.of("get_taskrun_details", "taskRunName", "get_taskrun_logs", "taskRunName",
+            "get_pipelinerun_details", "pipelineRunName", "get_pod_events", "podName", "get_deployment_status", "deploymentName",
+            "get_serviceaccount_details", "serviceAccountName", "get_previous_successful_pipelinerun", "pipelineName");
+
+    static Turn tool(String name, String resource) {
         return toolIn(name, resource, NS);
     }
 
-    static String toolIn(String name, String resource, String namespace) {
-        return """
-                {"reasoning": "Next I read %1$s", "action": "CALL_TOOL", "toolName": "%1$s", "resourceName": "%2$s", "namespace": "%3$s",
-                 "report": {"summary": "", "rootCause": "", "failureCategory": "UNKNOWN", "confidence": 0, "evidence": [], "recommendedActions": []}}"""
-                .formatted(name, resource, namespace);
+    static Turn toolIn(String name, String resource, String namespace) {
+        Map<String, String> arguments = Map.of(RESOURCE_ARGUMENT.getOrDefault(name, "resourceName"), resource, "namespace", namespace);
+        return new Turn("Next I read " + name, new ToolCall("call-" + name, "function", name,
+                tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(arguments)));
+    }
+
+    /** Everything in a conversation the model sees as text. */
+    static String text(List<Message> messages) {
+        return messages.stream().map(message -> message instanceof ToolResponseMessage responses
+                        ? responses.getResponses().stream().map(ToolResponseMessage.ToolResponse::responseData).collect(Collectors.joining("\n"))
+                        : String.valueOf(message.getText()))
+                .collect(Collectors.joining("\n"));
     }
 
     static String finalReport(String rootCause, double confidence) {
@@ -624,9 +703,8 @@ class AgentInvestigationIntegrationTest {
                     .append(tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(evidence[i + 1])).append('}');
         }
         return """
-                {"reasoning": "The evidence is sufficient", "action": "FINAL_REPORT", "toolName": null, "resourceName": null, "namespace": null,
-                 "report": {"summary": "%1$s", "rootCause": "%1$s", "failureCategory": "%2$s", "confidence": %3$s, "evidence": [%4$s],
-                            "recommendedActions": ["Grant the missing permission"]}}"""
+                {"summary": "%1$s", "rootCause": "%1$s", "failureCategory": "%2$s", "confidence": %3$s, "evidence": [%4$s],
+                 "recommendedActions": ["Grant the missing permission"]}"""
                 .formatted(rootCause, category, confidence, items);
     }
 }

@@ -1,8 +1,22 @@
-package com.hackathon.agent.ai.reliability.tool;
+package com.hackathon.agent.tool.kubernetes;
+
+import static io.swagger.v3.oas.annotations.media.Schema.RequiredMode.NOT_REQUIRED;
 
 import com.hackathon.agent.kubernetes.KubernetesResourceType;
 
 import com.hackathon.agent.config.MonitoringProperties;
+import com.hackathon.agent.kubernetes.KubernetesResourceReader;
+import com.hackathon.agent.tool.AgentToolException;
+import com.hackathon.agent.tool.ToolArgumentException;
+import com.hackathon.agent.tool.validation.KubernetesName;
+import com.hackathon.agent.tool.validation.MonitoredNamespace;
+import io.swagger.v3.oas.annotations.media.Schema;
+import jakarta.validation.Valid;
+import jakarta.validation.constraints.Max;
+import jakarta.validation.constraints.Min;
+import jakarta.validation.constraints.NotNull;
+import jakarta.validation.constraints.Pattern;
+import jakarta.validation.constraints.Size;
 import io.fabric8.kubernetes.api.model.ContainerStatus;
 import io.fabric8.kubernetes.api.model.Event;
 import io.fabric8.kubernetes.api.model.HasMetadata;
@@ -33,8 +47,10 @@ import java.util.Map;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.TreeMap;
-import java.util.regex.Pattern;
 import java.util.stream.Stream;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.validation.annotation.Validated;
 
 /**
  * {@code inspect_kubernetes_resources}: lists one allowed resource type in one monitored namespace, in all monitored
@@ -43,7 +59,8 @@ import java.util.stream.Stream;
  * Every page is read up to a scan limit, so counts are exact unless the result says otherwise; only a bounded number
  * of items is returned.
  */
-public class KubernetesResourceTool implements ReliabilityTool {
+@Validated
+public class KubernetesResourceTools {
 
     public static final String NAME = "inspect_kubernetes_resources";
     static final int PAGE_SIZE = 250;
@@ -55,9 +72,86 @@ public class KubernetesResourceTool implements ReliabilityTool {
     private static final String LABEL_KEY = "([a-z0-9]([-a-z0-9.]{0,251}[a-z0-9])?/)?[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?";
     private static final String LABEL_VALUE = "([A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?)?";
     private static final String REQUIREMENT = "(!?" + LABEL_KEY + "|" + LABEL_KEY + "(=|==|!=)" + LABEL_VALUE + ")";
-    static final Pattern LABEL_SELECTOR = Pattern.compile(REQUIREMENT + "(," + REQUIREMENT + "){0,9}");
-    private static final Pattern REASON = Pattern.compile("[A-Za-z][A-Za-z0-9]{0,63}");
+    static final String LABEL_SELECTOR = REQUIREMENT + "(," + REQUIREMENT + "){0,9}";
+    static final String REASON = "[A-Za-z][A-Za-z0-9]{0,63}";
     static final List<String> ALL_PHASES = Stream.of(KubernetesResourceType.values()).flatMap(t -> t.phases().stream()).distinct().toList();
+
+    static final String DESCRIPTION = "Read-only live inspection of Kubernetes resources: counts, status, readiness and basic metadata. Use it for "
+            + "general cluster questions such as 'How many Pods are Running in namespace x?', 'Which Deployments are not "
+            + "ready?', 'How many Nodes are Ready?', 'List failed Jobs', 'Warning events of the last hour', 'Which PVCs are "
+            + "Pending?'. Types: pods, deployments, replicasets, statefulsets, daemonsets, services, nodes, namespaces, jobs, "
+            + "cronjobs, events, persistentvolumeclaims. Namespaced types need "
+            + "namespace (or allMonitoredNamespaces: true); nodes and namespaces are cluster-scoped and take no namespace. "
+            + "totalCount is exact over all matches (unless countExact is false); items are limited, so use limit 0 for "
+            + "count-only questions. Pod phase Running is not the same as the Pod Ready condition; Deployment ready "
+            + "compares ready with desired replicas. Filters go inside the filters object. Filters by type: pods name, "
+            + "labelSelector, phase, ready, nodeName; "
+            + "deployments name, labelSelector, ready, available; replicasets, statefulsets, daemonsets name, labelSelector, "
+            + "ready; services name, labelSelector, serviceType; nodes name, labelSelector, ready; namespaces name, "
+            + "labelSelector, phase; jobs name, labelSelector, status; cronjobs name, labelSelector, suspended; events type, "
+            + "reason, involvedObjectName, sinceMinutes; persistentvolumeclaims name, labelSelector, phase.";
+
+    /**
+     * Filters of the inspection; which apply depends on the resource type. The schema shows length limits and allowed
+     * values but no patterns: long patterns made the model put filters at the top level (seen live). The patterns are
+     * enforced by the constraints.
+     */
+    public record Filters(
+            @Schema(requiredMode = NOT_REQUIRED, description = "Exact resource name", maxLength = 253)
+            @KubernetesName String name,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Equality-based label selector, e.g. app=demo,tier!=db", maxLength = 200)
+            @Size(max = 200) @Pattern(regexp = LABEL_SELECTOR, message = "has an invalid format") String labelSelector,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Pods: Pending, Running, Succeeded, Failed, Unknown; PVCs: Pending, Bound, Lost; namespaces: Active, Terminating",
+                    allowableValues = {"Pending", "Running", "Succeeded", "Failed", "Unknown", "Active", "Terminating", "Bound", "Lost"})
+            @Pattern(regexp = "Pending|Running|Succeeded|Failed|Unknown|Active|Terminating|Bound|Lost", message = "has an invalid value") String phase,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Pods: Ready condition; nodes: Ready condition; workloads: ready replicas equal desired")
+            Boolean ready,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Deployments: Available condition")
+            Boolean available,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Pods: node the Pod runs on", maxLength = 253)
+            @KubernetesName String nodeName,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Jobs: succeeded, failed or active", allowableValues = {"succeeded", "failed", "active"})
+            @Pattern(regexp = "succeeded|failed|active", message = "has an invalid value") String status,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Services: type", allowableValues = {"ClusterIP", "NodePort", "LoadBalancer", "ExternalName"})
+            @Pattern(regexp = "ClusterIP|NodePort|LoadBalancer|ExternalName", message = "has an invalid value") String serviceType,
+            @Schema(requiredMode = NOT_REQUIRED, description = "CronJobs: suspended")
+            Boolean suspended,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Events: Normal or Warning", allowableValues = {"Normal", "Warning"})
+            @Pattern(regexp = "Normal|Warning", message = "has an invalid value") String type,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Events: reason, e.g. BackOff, FailedScheduling", maxLength = 64)
+            @Pattern(regexp = REASON, message = "has an invalid format") String reason,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Events: name of the object the events are about", maxLength = 253)
+            @KubernetesName String involvedObjectName,
+            @Schema(requiredMode = NOT_REQUIRED, description = "Events: only events seen in the last N minutes", minimum = "1", maximum = "1440")
+            @Min(1) @Max(1440) Integer sinceMinutes) {
+
+        static final Filters NONE = new Filters(null, null, null, null, null, null, null, null, null, null, null, null, null);
+
+        /** The filters that were given, by name, in declaration order. */
+        public Map<String, Object> given() {
+            Map<String, Object> given = new LinkedHashMap<>();
+            Object[] values = {name, labelSelector, phase, ready, available, nodeName, status, serviceType, suspended, type, reason,
+                    involvedObjectName, sinceMinutes};
+            String[] names = {"name", "labelSelector", "phase", "ready", "available", "nodeName", "status", "serviceType", "suspended",
+                    "type", "reason", "involvedObjectName", "sinceMinutes"};
+            for (int i = 0; i < values.length; i++) {
+                if (values[i] != null) {
+                    given.put(names[i], values[i]);
+                }
+            }
+            return given;
+        }
+    }
+
+    /**
+     * The resource types the model may ask for, as it writes them. Spring AI lists Java enum constants in the tool
+     * schema by name, so the constants are the plural names of {@link KubernetesResourceType}; a test keeps both in step.
+     */
+    @SuppressWarnings("java:S115")
+    public enum ResourceType {
+        pods, deployments, replicasets, statefulsets, daemonsets, services, nodes, namespaces, jobs, cronjobs, events,
+        persistentvolumeclaims
+    }
 
     private final KubernetesResourceReader reader;
     private final MonitoringProperties monitoring;
@@ -65,11 +159,11 @@ public class KubernetesResourceTool implements ReliabilityTool {
     private final int pageSize;
     private final int maxScan;
 
-    public KubernetesResourceTool(KubernetesResourceReader reader, MonitoringProperties monitoring, Clock clock) {
+    public KubernetesResourceTools(KubernetesResourceReader reader, MonitoringProperties monitoring, Clock clock) {
         this(reader, monitoring, clock, PAGE_SIZE, MAX_SCAN);
     }
 
-    KubernetesResourceTool(KubernetesResourceReader reader, MonitoringProperties monitoring, Clock clock, int pageSize, int maxScan) {
+    KubernetesResourceTools(KubernetesResourceReader reader, MonitoringProperties monitoring, Clock clock, int pageSize, int maxScan) {
         this.reader = reader;
         this.monitoring = monitoring;
         this.clock = clock;
@@ -77,99 +171,51 @@ public class KubernetesResourceTool implements ReliabilityTool {
         this.maxScan = maxScan;
     }
 
-    @Override
-    public String name() {
-        return NAME;
+    @Tool(name = NAME, description = DESCRIPTION)
+    public Map<String, Object> inspectKubernetesResources(
+            @ToolParam(description = "Kubernetes resource type (plural)") @NotNull ResourceType resourceType,
+            @ToolParam(required = false, description = "Monitored Kubernetes namespace") @MonitoredNamespace String namespace,
+            @ToolParam(required = false, description = "Namespaced types only: inspect every monitored namespace instead of one") Boolean allMonitoredNamespaces,
+            @ToolParam(required = false, description = "Filters; only those listed for the resource type are accepted") @Valid Filters filters,
+            @ToolParam(required = false, description = "Items to return (default 20, 0 for counts only); counts always cover all matches")
+            @Min(0) @Max(MAX_LIMIT) Integer limit) {
+        Filters given = filters == null ? Filters.NONE : filters;
+        boolean all = Boolean.TRUE.equals(allMonitoredNamespaces);
+        KubernetesResourceType type = validate(resourceType, namespace, all, given);
+        return inspect(type, namespace, all, given, limit == null ? DEFAULT_LIMIT : limit);
     }
 
-    @Override
-    public String description() {
-        return "Read-only live inspection of Kubernetes resources: counts, status, readiness and basic metadata. Use it for "
-                + "general cluster questions such as 'How many Pods are Running in namespace x?', 'Which Deployments are not "
-                + "ready?', 'How many Nodes are Ready?', 'List failed Jobs', 'Warning events of the last hour', 'Which PVCs are "
-                + "Pending?'. Types: " + String.join(", ", KubernetesResourceType.plurals()) + ". Namespaced types need "
-                + "namespace (or allMonitoredNamespaces: true); nodes and namespaces are cluster-scoped and take no namespace. "
-                + "totalCount is exact over all matches (unless countExact is false); items are limited, so use limit 0 for "
-                + "count-only questions. Pod phase Running is not the same as the Pod Ready condition; Deployment ready "
-                + "compares ready with desired replicas. Filters by type: pods name, labelSelector, phase, ready, nodeName; "
-                + "deployments name, labelSelector, ready, available; replicasets, statefulsets, daemonsets name, labelSelector, "
-                + "ready; services name, labelSelector, serviceType; nodes name, labelSelector, ready; namespaces name, "
-                + "labelSelector, phase; jobs name, labelSelector, status; cronjobs name, labelSelector, suspended; events type, "
-                + "reason, involvedObjectName, sinceMinutes; persistentvolumeclaims name, labelSelector, phase.";
-    }
-
-    @Override
-    public String activity() {
-        return "Inspected Kubernetes resources";
-    }
-
-    @Override
-    public List<Parameter> parameters() {
-        return List.of(
-                new Parameter("resourceType", Type.STRING, "Kubernetes resource type (plural)", true, null,
-                        KubernetesResourceType.plurals(), 1, 32, false),
-                Parameter.namespace(false),
-                Parameter.bool("allMonitoredNamespaces", "Namespaced types only: inspect every monitored namespace instead of one"),
-                Parameter.object("filters", "Filters; only those listed for the resource type are accepted", List.of(
-                        Parameter.name("name", "Exact resource name", false),
-                        Parameter.pattern("labelSelector", "Equality-based label selector, e.g. app=demo,tier!=db", LABEL_SELECTOR, 200),
-                        Parameter.choice("phase", "Pods: Pending, Running, Succeeded, Failed, Unknown; PVCs: Pending, Bound, Lost; "
-                                + "namespaces: Active, Terminating", ALL_PHASES),
-                        Parameter.bool("ready", "Pods: Ready condition; nodes: Ready condition; workloads: ready replicas equal desired"),
-                        Parameter.bool("available", "Deployments: Available condition"),
-                        Parameter.name("nodeName", "Pods: node the Pod runs on", false),
-                        Parameter.choice("status", "Jobs: succeeded, failed or active", List.of("succeeded", "failed", "active")),
-                        Parameter.choice("serviceType", "Services: type", List.of("ClusterIP", "NodePort", "LoadBalancer", "ExternalName")),
-                        Parameter.bool("suspended", "CronJobs: suspended"),
-                        Parameter.choice("type", "Events: Normal or Warning", List.of("Normal", "Warning")),
-                        Parameter.pattern("reason", "Events: reason, e.g. BackOff, FailedScheduling", REASON, 64),
-                        Parameter.name("involvedObjectName", "Events: name of the object the events are about", false),
-                        Parameter.integer("sinceMinutes", "Events: only events seen in the last N minutes", 1, 1440))),
-                Parameter.integer("limit", "Items to return (default 20, 0 for counts only); counts always cover all matches", 0, MAX_LIMIT));
-    }
-
-    @Override
-    public String validate(Arguments arguments) {
-        KubernetesResourceType type = KubernetesResourceType.of(arguments.string("resourceType")).orElse(null);
-        if (type == null) {
-            return "resourceType must be one of " + String.join(", ", KubernetesResourceType.plurals());
-        }
-        boolean all = Boolean.TRUE.equals(arguments.bool("allMonitoredNamespaces"));
-        String namespace = arguments.string("namespace");
+    /** Checks that need more than one argument; returns the resource type. */
+    private static KubernetesResourceType validate(ResourceType resourceType, String namespace, boolean all, Filters filters) {
+        KubernetesResourceType type = KubernetesResourceType.of(resourceType.name()).orElseThrow(() ->
+                new ToolArgumentException("resourceType must be one of " + String.join(", ", KubernetesResourceType.plurals())));
         if (type.namespaced()) {
             if (namespace == null && !all) {
-                return "namespace is required for " + type.plural() + " (or set allMonitoredNamespaces to true)";
+                throw new ToolArgumentException("namespace is required for " + type.plural() + " (or set allMonitoredNamespaces to true)");
             }
             if (namespace != null && all) {
-                return "give either namespace or allMonitoredNamespaces, not both";
+                throw new ToolArgumentException("give either namespace or allMonitoredNamespaces, not both");
             }
         } else if (namespace != null || all) {
-            return type.plural() + " are cluster-scoped; do not give a namespace";
+            throw new ToolArgumentException(type.plural() + " are cluster-scoped; do not give a namespace");
         }
-        Arguments filters = arguments.object("filters");
-        for (String filter : filters.values().keySet()) {
+        for (String filter : filters.given().keySet()) {
             if (!type.filters().contains(filter)) {
-                return "filter '" + filter + "' does not apply to " + type.plural() + "; allowed: "
-                        + String.join(", ", type.filters().stream().sorted().toList());
+                throw new ToolArgumentException("filter '" + filter + "' does not apply to " + type.plural() + "; allowed: "
+                        + String.join(", ", type.filters().stream().sorted().toList()));
             }
         }
-        String phase = filters.string("phase");
-        if (phase != null && !type.phases().contains(phase)) {
-            return "phase of " + type.plural() + " must be one of " + String.join(", ", type.phases());
+        if (filters.phase() != null && !type.phases().contains(filters.phase())) {
+            throw new ToolArgumentException("phase of " + type.plural() + " must be one of " + String.join(", ", type.phases()));
         }
-        return null;
+        return type;
     }
 
-    @Override
-    public Result execute(Arguments arguments) {
-        KubernetesResourceType type = KubernetesResourceType.of(arguments.string("resourceType")).orElseThrow();
-        Arguments filters = arguments.object("filters");
-        int limit = arguments.integer("limit", DEFAULT_LIMIT);
-        boolean all = Boolean.TRUE.equals(arguments.bool("allMonitoredNamespaces"));
+    private Map<String, Object> inspect(KubernetesResourceType type, String namespace, boolean all, Filters filters, int limit) {
         List<String> namespaces = !type.namespaced() ? Collections.singletonList((String) null)
-                : all ? monitoring.namespaces() : List.of(arguments.string("namespace"));
+                : all ? monitoring.namespaces() : List.of(namespace);
         String fieldSelector = fieldSelector(type, filters);
-        String labelSelector = filters.string("labelSelector");
+        String labelSelector = filters.labelSelector();
         Instant now = clock.instant();
 
         List<Map<String, Object>> items = new ArrayList<>();
@@ -179,12 +225,12 @@ public class KubernetesResourceTool implements ReliabilityTool {
         long matched = 0;
         long scanned = 0;
         boolean exact = true;
-        ReliabilityToolException firstError = null;
-        for (String namespace : namespaces) {
+        AgentToolException firstError = null;
+        for (String listed : namespaces) {
             String token = null;
             try {
                 do {
-                    KubernetesResourceReader.Page page = reader.list(type, namespace, labelSelector, fieldSelector, pageSize, token);
+                    KubernetesResourceReader.Page page = reader.list(type, listed, labelSelector, fieldSelector, pageSize, token);
                     for (HasMetadata item : page.items()) {
                         scanned++;
                         if (matches(type, item, filters, now)) {
@@ -202,10 +248,10 @@ public class KubernetesResourceTool implements ReliabilityTool {
                         break;
                     }
                 } while (token != null);
-                if (namespace != null) {
-                    inspected.add(namespace);
+                if (listed != null) {
+                    inspected.add(listed);
                 }
-            } catch (ReliabilityToolException e) {
+            } catch (AgentToolException e) {
                 if (!all) {
                     throw e;
                 }
@@ -226,7 +272,7 @@ public class KubernetesResourceTool implements ReliabilityTool {
         if (type.namespaced()) {
             data.put("namespaces", all ? inspected : namespaces);
         }
-        data.put("filters", filters.values());
+        data.put("filters", filters.given());
         Map<String, String> selectors = new LinkedHashMap<>();
         if (fieldSelector != null) {
             selectors.put("fieldSelector", fieldSelector);
@@ -245,41 +291,41 @@ public class KubernetesResourceTool implements ReliabilityTool {
         if (!notes.isEmpty()) {
             data.put("notes", notes);
         }
-        return Result.of(data);
+        return data;
     }
 
     /** Selectors the API server supports for the type, built only from validated values. */
-    static String fieldSelector(KubernetesResourceType type, Arguments filters) {
+    static String fieldSelector(KubernetesResourceType type, Filters filters) {
         List<String> parts = new ArrayList<>();
-        Optional.ofNullable(filters.string("name")).ifPresent(v -> parts.add("metadata.name=" + v));
+        Optional.ofNullable(filters.name()).ifPresent(v -> parts.add("metadata.name=" + v));
         if (type == KubernetesResourceType.PODS) {
-            Optional.ofNullable(filters.string("phase")).ifPresent(v -> parts.add("status.phase=" + v));
-            Optional.ofNullable(filters.string("nodeName")).ifPresent(v -> parts.add("spec.nodeName=" + v));
+            Optional.ofNullable(filters.phase()).ifPresent(v -> parts.add("status.phase=" + v));
+            Optional.ofNullable(filters.nodeName()).ifPresent(v -> parts.add("spec.nodeName=" + v));
         }
         if (type == KubernetesResourceType.EVENTS) {
-            Optional.ofNullable(filters.string("type")).ifPresent(v -> parts.add("type=" + v));
-            Optional.ofNullable(filters.string("reason")).ifPresent(v -> parts.add("reason=" + v));
-            Optional.ofNullable(filters.string("involvedObjectName")).ifPresent(v -> parts.add("involvedObject.name=" + v));
+            Optional.ofNullable(filters.type()).ifPresent(v -> parts.add("type=" + v));
+            Optional.ofNullable(filters.reason()).ifPresent(v -> parts.add("reason=" + v));
+            Optional.ofNullable(filters.involvedObjectName()).ifPresent(v -> parts.add("involvedObject.name=" + v));
         }
         return parts.isEmpty() ? null : String.join(",", parts);
     }
 
     /** Filters the API server cannot apply. */
-    private static boolean matches(KubernetesResourceType type, HasMetadata item, Arguments filters, Instant now) {
-        Boolean ready = filters.bool("ready");
+    private static boolean matches(KubernetesResourceType type, HasMetadata item, Filters filters, Instant now) {
+        Boolean ready = filters.ready();
         if (ready != null && !ready.equals(ready(type, item))) {
             return false;
         }
         return switch (type) {
-            case DEPLOYMENTS -> filters.bool("available") == null || filters.bool("available").equals(available((Deployment) item));
-            case SERVICES -> filters.string("serviceType") == null
-                    || filters.string("serviceType").equals(((Service) item).getSpec() == null ? null : ((Service) item).getSpec().getType());
-            case NAMESPACES -> filters.string("phase") == null || filters.string("phase").equals(phase((Namespace) item));
-            case PERSISTENTVOLUMECLAIMS -> filters.string("phase") == null || filters.string("phase").equals(phase((PersistentVolumeClaim) item));
-            case JOBS -> filters.string("status") == null || filters.string("status").equals(jobStatus((Job) item));
-            case CRONJOBS -> filters.bool("suspended") == null || filters.bool("suspended").equals(suspended((CronJob) item));
+            case DEPLOYMENTS -> filters.available() == null || filters.available().equals(available((Deployment) item));
+            case SERVICES -> filters.serviceType() == null
+                    || filters.serviceType().equals(((Service) item).getSpec() == null ? null : ((Service) item).getSpec().getType());
+            case NAMESPACES -> filters.phase() == null || filters.phase().equals(phase((Namespace) item));
+            case PERSISTENTVOLUMECLAIMS -> filters.phase() == null || filters.phase().equals(phase((PersistentVolumeClaim) item));
+            case JOBS -> filters.status() == null || filters.status().equals(jobStatus((Job) item));
+            case CRONJOBS -> filters.suspended() == null || filters.suspended().equals(suspended((CronJob) item));
             case EVENTS -> {
-                Integer since = filters.integer("sinceMinutes");
+                Integer since = filters.sinceMinutes();
                 Instant seen = eventTime((Event) item);
                 yield since == null || (seen != null && !seen.isBefore(now.minusSeconds(since * 60L)));
             }

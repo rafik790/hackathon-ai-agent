@@ -2,10 +2,9 @@ package com.hackathon.agent.ai.investigate.agent;
 
 import com.hackathon.agent.ai.analysis.model.FailureCategory;
 import com.hackathon.agent.evidence.sanitizer.LogSanitizer;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedEvidence;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedReport;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedStep;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedTeamCheck;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedEvidence;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedStep;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedTeamCheck;
 import com.hackathon.agent.ai.investigate.model.AgentReport;
 import com.hackathon.agent.ai.investigate.model.AgentReport.Ownership;
 import com.hackathon.agent.ai.investigate.model.AgentReport.OwnershipConfidence;

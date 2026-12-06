@@ -1,18 +1,15 @@
 package com.hackathon.agent.ai.investigate.agent;
 
 import com.hackathon.agent.ai.analysis.model.FailureCategory;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.Action;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedEvidence;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedReport;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedStep;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedTeamCheck;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedEvidence;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedStep;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedTeamCheck;
 import com.hackathon.agent.ai.investigate.model.AgentReport.OwnershipConfidence;
 import com.hackathon.agent.ai.investigate.model.AgentReport.Team;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.DeserializationFeature;
@@ -20,16 +17,16 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * Reads the decision of the model and checks its structure. Whether a requested tool and its arguments are allowed
- * is decided by the tool registry, and whether a report is supported by {@link AgentReportValidator}.
+ * Reads the final report of the model and checks its structure; whether it is supported by the evidence is decided by
+ * {@link AgentReportValidator}. Tools are not part of it: they are requested through native tool calls.
  */
-public class AgentDecisionParser {
+public class AgentReportParser {
 
     static final int MAX_LIST = 10;
 
     private final JsonMapper mapper = JsonMapper.builder().enable(DeserializationFeature.FAIL_ON_TRAILING_TOKENS).build();
 
-    /** JSON schema of a decision, for providers with structured output. All fields are required. */
+    /** JSON schema of a report, for providers with structured output. All fields are required. */
     public static Map<String, Object> schema() {
         Map<String, Object> text = Map.of("type", "string");
         Map<String, Object> optionalText = Map.of("type", List.of("string", "null"));
@@ -38,7 +35,7 @@ public class AgentDecisionParser {
         Map<String, Object> steps = Map.of("type", "array", "items", object(ordered(
                 "action", text,
                 "command", optionalText)));
-        Map<String, Object> report = object(ordered(
+        return object(ordered(
                 "summary", text,
                 "rootCause", text,
                 "failureCategory", Map.of("type", "string", "enum", Arrays.stream(FailureCategory.values()).map(Enum::name).toList()),
@@ -60,62 +57,35 @@ public class AgentDecisionParser {
                 "expectedOutcome", text,
                 "missingInformation", texts,
                 "nextDiagnosticAction", optionalText));
-        return object(ordered(
-                "reasoning", text,
-                "action", Map.of("type", "string", "enum", List.of(Action.CALL_TOOL.name(), Action.FINAL_REPORT.name())),
-                "toolName", optionalText,
-                "resourceName", optionalText,
-                "namespace", optionalText,
-                "report", report));
     }
 
     /**
-     * @throws InvalidDecisionException if the answer is not a decision
+     * @throws InvalidReportException if the answer is not a report
      */
-    public AgentDecision parse(String answer) {
+    public ProposedReport parse(String answer) {
         JsonNode root;
         try {
             root = mapper.readTree(withoutCodeFence(answer == null ? "" : answer.strip()));
         } catch (JacksonException e) {
-            throw new InvalidDecisionException("the answer is not valid JSON");
+            throw new InvalidReportException("the answer is not valid JSON");
         }
         if (root == null || !root.isObject()) {
-            throw new InvalidDecisionException("the answer is not a JSON object");
+            throw new InvalidReportException("the answer is not a JSON object");
         }
-        Action action = action(text(root, "action"));
-        String reasoning = text(root, "reasoning");
-        if (action == Action.CALL_TOOL) {
-            String tool = text(root, "toolName");
-            if (tool == null) {
-                throw new InvalidDecisionException("toolName is required for CALL_TOOL");
-            }
-            return new AgentDecision(reasoning, action, tool, text(root, "resourceName"), text(root, "namespace"), null);
-        }
-        return new AgentDecision(reasoning, action, null, null, null, report(root.get("report")));
-    }
-
-    private static Action action(String value) {
-        if (value != null) {
-            try {
-                return Action.valueOf(value.toUpperCase(Locale.ROOT));
-            } catch (IllegalArgumentException e) {
-                // reported below
-            }
-        }
-        throw new InvalidDecisionException("action must be CALL_TOOL or FINAL_REPORT");
+        return report(root);
     }
 
     private static ProposedReport report(JsonNode node) {
         if (node == null || !node.isObject()) {
-            throw new InvalidDecisionException("report is required for FINAL_REPORT");
+            throw new InvalidReportException("the answer is not a report");
         }
         String rootCause = text(node, "rootCause");
         if (rootCause == null) {
-            throw new InvalidDecisionException("report.rootCause is required");
+            throw new InvalidReportException("rootCause is required");
         }
         JsonNode confidence = node.get("confidence");
         if (confidence == null || !confidence.isNumber()) {
-            throw new InvalidDecisionException("report.confidence must be a number");
+            throw new InvalidReportException("confidence must be a number");
         }
         List<ProposedEvidence> evidence = new ArrayList<>();
         JsonNode items = node.get("evidence");
@@ -224,10 +194,10 @@ public class AgentDecisionParser {
         return map;
     }
 
-    /** The answer is not a usable decision; the message is shown to the model so it can correct itself. */
-    public static class InvalidDecisionException extends RuntimeException {
+    /** The answer is not a usable report; the message is shown to the model so it can correct itself. */
+    public static class InvalidReportException extends RuntimeException {
 
-        public InvalidDecisionException(String message) {
+        public InvalidReportException(String message) {
             super(message);
         }
     }

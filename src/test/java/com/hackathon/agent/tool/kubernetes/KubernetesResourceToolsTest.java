@@ -1,13 +1,13 @@
-package com.hackathon.agent.ai.reliability.tool;
+package com.hackathon.agent.tool.kubernetes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import com.hackathon.agent.config.KubernetesProperties;
 import com.hackathon.agent.config.MonitoringProperties;
-import com.hackathon.agent.evidence.sanitizer.LogSanitizer;
-import com.hackathon.agent.ai.reliability.ReliabilityAgentProperties;
-import com.hackathon.agent.ai.reliability.model.ReliabilityModel.ToolCallStatus;
-import com.hackathon.agent.ai.reliability.tool.ReliabilityToolRegistry.Outcome;
-import com.hackathon.agent.ai.reliability.tool.ReliabilityToolRegistry.Validation;
+import com.hackathon.agent.kubernetes.KubernetesResourceReader;
+import com.hackathon.agent.tool.ToolCallRecord;
+import com.hackathon.agent.tool.ToolCallRecord.Status;
+import com.hackathon.agent.tool.ToolHarness;
 import io.fabric8.kubernetes.api.model.EventBuilder;
 import io.fabric8.kubernetes.api.model.EventListBuilder;
 import io.fabric8.kubernetes.api.model.NamespaceListBuilder;
@@ -39,17 +39,18 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.json.JsonMapper;
 
 /**
- * inspect_kubernetes_resources with the real Fabric8 client against Fabric8's mock API server: the requests it sends
+ * inspect_kubernetes_resources, called through the tool guard, with the real Fabric8 client against Fabric8's mock API server: the requests it sends
  * (server-side selectors, pagination, list only), how it counts, filters and normalizes, and how it fails.
  */
 @EnableKubernetesMockClient
-class KubernetesResourceToolTest {
+class KubernetesResourceToolsTest {
 
     static final String NS = "hackathon";
     static final Instant NOW = Instant.parse("2026-11-28T12:00:00Z");
     static final MonitoringProperties MONITORING = new MonitoringProperties(true, 15000, 5000, List.of(NS, "staging"), null, 200,
             new MonitoringProperties.Tekton("tekton.dev", "v1"));
-    static final ReliabilityAgentProperties PROPERTIES = new ReliabilityAgentProperties(true, 10, 10, 60, 20000, 2000, 40000, 2000, 1000, 600);
+
+    static final KubernetesProperties KUBERNETES = new KubernetesProperties(null, null, null, 5000, 5000);
 
     KubernetesMockServer server;
     KubernetesClient client;
@@ -121,8 +122,8 @@ class KubernetesResourceToolTest {
         server.expect().get().withPath("/api/v1/namespaces/hackathon/pods?continue=page-2&limit=2")
                 .andReturn(200, new PodListBuilder().withItems(pod("c", "Running", true)).build()).once();
 
-        Outcome outcome = execute(tool(2, 100), Map.of("resourceType", "pods", "namespace", NS, "limit", 2));
-        JsonNode result = json.readTree(outcome.content());
+        ToolCallRecord call = execute(tool(2, 100), Map.of("resourceType", "pods", "namespace", NS, "limit", 2));
+        JsonNode result = json.readTree(call.result());
 
         assertThat(result.get("totalCount").asInt()).isEqualTo(3);
         assertThat(result.get("returnedCount").asInt()).isEqualTo(2);
@@ -136,7 +137,7 @@ class KubernetesResourceToolTest {
                 .andReturn(200, new PodListBuilder().withNewMetadata().withContinue("more").endMetadata()
                         .withItems(pod("a", "Running", true), pod("b", "Running", true)).build()).once();
 
-        JsonNode result = json.readTree(execute(tool(2, 2), Map.of("resourceType", "pods", "namespace", NS)).content());
+        JsonNode result = json.readTree(execute(tool(2, 2), Map.of("resourceType", "pods", "namespace", NS)).result());
 
         assertThat(result.get("countExact").asBoolean()).isFalse();
         assertThat(result.get("totalCount").asInt()).isEqualTo(2);
@@ -256,10 +257,10 @@ class KubernetesResourceToolTest {
     void aForbiddenListIsReportedAsAFailure() {
         server.expect().get().withPath("/api/v1/namespaces/hackathon/pods?limit=250").andReturn(403, "{\"message\": \"secret detail\"}").once();
 
-        Outcome outcome = execute(tool(250, 5000), Map.of("resourceType", "pods", "namespace", NS));
+        ToolCallRecord call = execute(tool(250, 5000), Map.of("resourceType", "pods", "namespace", NS));
 
-        assertThat(outcome.status()).isEqualTo(ToolCallStatus.FAILED);
-        assertThat(outcome.content()).isEqualTo("Tool failed: list pods in namespace hackathon is not permitted for the application's "
+        assertThat(call.status()).isEqualTo(Status.FAILED);
+        assertThat(call.modelText()).isEqualTo("Tool failed: list pods in namespace hackathon is not permitted for the application's "
                 + "service account (HTTP 403)").doesNotContain("secret detail");
     }
 
@@ -268,13 +269,13 @@ class KubernetesResourceToolTest {
         KubernetesClient unreachable = new KubernetesClientBuilder().withConfig(new ConfigBuilder().withMasterUrl("http://127.0.0.1:1")
                 .withConnectionTimeout(500).withRequestTimeout(1000).withRequestRetryBackoffLimit(0).build()).build();
         try (unreachable) {
-            KubernetesResourceTool tool = new KubernetesResourceTool(new KubernetesResourceReader(unreachable), MONITORING,
+            KubernetesResourceTools tool = new KubernetesResourceTools(new KubernetesResourceReader(unreachable, KUBERNETES), MONITORING,
                     Clock.fixed(NOW, ZoneOffset.UTC));
 
-            Outcome outcome = execute(tool, Map.of("resourceType", "nodes"));
+            ToolCallRecord call = execute(tool, Map.of("resourceType", "nodes"));
 
-            assertThat(outcome.status()).isEqualTo(ToolCallStatus.FAILED);
-            assertThat(outcome.content()).contains("list nodes").contains("could not be reached");
+            assertThat(call.status()).isEqualTo(Status.FAILED);
+            assertThat(call.modelText()).contains("list nodes").contains("could not be reached");
         }
     }
 
@@ -313,10 +314,10 @@ class KubernetesResourceToolTest {
 
     @Test
     void theSchemaOffersOnlyTheAllowlistAndStrictFilters() {
-        ReliabilityToolRegistry registry = registry(tool(250, 5000));
-        @SuppressWarnings("unchecked")
-        Map<String, Object> schema = tools.jackson.databind.json.JsonMapper.builder().build()
-                .readValue(registry.toolCallbacks().getFirst().getToolDefinition().inputSchema(), Map.class);
+        Map<String, Object> schema;
+        try (ToolHarness harness = new ToolHarness(MONITORING, tool(250, 5000))) {
+            schema = definition(harness);
+        }
 
         @SuppressWarnings("unchecked")
         Map<String, Map<String, Object>> properties = (Map<String, Map<String, Object>>) schema.get("properties");
@@ -324,36 +325,49 @@ class KubernetesResourceToolTest {
                 .contains("pods", "nodes", "persistentvolumeclaims").doesNotContain("secrets", "configmaps");
         assertThat(properties.get("filters")).containsEntry("type", "object").containsEntry("additionalProperties", false);
         assertThat(properties.get("namespace").get("enum")).isEqualTo(List.of(NS, "staging"));
+        // Filters show a length limit instead of a pattern; the pattern is still enforced by validation.
+        @SuppressWarnings("unchecked")
+        Map<String, Map<String, Object>> filters = (Map<String, Map<String, Object>>) properties.get("filters").get("properties");
+        assertThat(filters.get("labelSelector")).doesNotContainKey("pattern").containsEntry("maxLength", 200);
+        assertThat(filters.get("name")).doesNotContainKey("pattern").containsEntry("maxLength", 253);
+        assertThat(filters.get("phase")).containsKey("enum");
+    }
+
+    @Test
+    void theSchemaEnumMatchesTheSupportedResourceTypes() {
+        assertThat(java.util.Arrays.stream(KubernetesResourceTools.ResourceType.values()).map(Enum::name))
+                .containsExactlyElementsOf(com.hackathon.agent.kubernetes.KubernetesResourceType.plurals());
     }
 
     // ---------------------------------------------------------------- helpers
 
-    private KubernetesResourceTool tool(int pageSize, int maxScan) {
-        return new KubernetesResourceTool(new KubernetesResourceReader(client), MONITORING, Clock.fixed(NOW, ZoneOffset.UTC), pageSize, maxScan);
+    private KubernetesResourceTools tool(int pageSize, int maxScan) {
+        return new KubernetesResourceTools(new KubernetesResourceReader(client, KUBERNETES), MONITORING, Clock.fixed(NOW, ZoneOffset.UTC), pageSize, maxScan);
     }
 
-    private ReliabilityToolRegistry registry(ReliabilityTool tool) {
-        return new ReliabilityToolRegistry(List.of(tool), MONITORING, new LogSanitizer(), PROPERTIES);
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> definition(ToolHarness harness) {
+        return json.readValue(harness.guard().approved(List.of(KubernetesResourceTools.NAME)).getFirst()
+                .getToolDefinition().inputSchema(), Map.class);
     }
 
-    private Outcome execute(KubernetesResourceTool tool, Map<String, Object> arguments) {
-        ReliabilityToolRegistry registry = registry(tool);
-        Validation validation = registry.validate(tool, arguments);
-        assertThat(validation.error()).isNull();
-        return registry.execute(tool, validation.arguments());
+    /** One call through the guard, with results bounded as for the reliability agent's model. */
+    private ToolCallRecord execute(KubernetesResourceTools tool, Map<String, Object> arguments) {
+        try (ToolHarness harness = new ToolHarness(MONITORING, tool)) {
+            return harness.call(KubernetesResourceTools.NAME, arguments, 20000);
+        }
     }
 
     private JsonNode succeeded(Map<String, Object> arguments) {
-        Outcome outcome = execute(tool(250, 5000), arguments);
-        assertThat(outcome.status()).as(outcome.content()).isEqualTo(ToolCallStatus.SUCCEEDED);
-        return json.readTree(outcome.content());
+        ToolCallRecord call = execute(tool(250, 5000), arguments);
+        assertThat(call.status()).as(String.valueOf(call.error())).isEqualTo(Status.SUCCEEDED);
+        return json.readTree(call.result());
     }
 
     private String refusal(Map<String, Object> arguments) {
-        KubernetesResourceTool tool = tool(250, 5000);
-        Validation validation = registry(tool).validate(tool, arguments);
-        assertThat(validation.arguments()).isNull();
-        return validation.error();
+        ToolCallRecord call = execute(tool(250, 5000), arguments);
+        assertThat(call.status()).isEqualTo(Status.REJECTED);
+        return call.error();
     }
 
     static Pod pod(String name, String phase, boolean ready) {

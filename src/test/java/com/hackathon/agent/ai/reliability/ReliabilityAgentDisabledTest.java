@@ -6,13 +6,15 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
-import com.hackathon.agent.kubernetes.tool.AgentKubernetesReader;
-import com.hackathon.agent.kubernetes.tool.AgentTool;
+import com.hackathon.agent.kubernetes.AgentKubernetesReader;
+import com.hackathon.agent.tool.ToolGuard;
+import com.hackathon.agent.tool.kubernetes.ClusterTools;
+import org.springframework.ai.tool.ToolCallbackProvider;
 import com.hackathon.agent.ai.reliability.service.ReliabilityAgentRunner;
 import com.hackathon.agent.ai.reliability.service.ReliabilityAgentService;
 import com.hackathon.agent.ai.reliability.service.ReliabilityAgentWorker;
-import com.hackathon.agent.ai.reliability.tool.ReliabilityTool;
-import com.hackathon.agent.ai.reliability.tool.ReliabilityToolRegistry;
+import com.hackathon.agent.ai.reliability.tool.ReliabilityDataTools;
+import com.hackathon.agent.ai.reliability.tool.ReliabilityTools;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -44,10 +46,12 @@ class ReliabilityAgentDisabledTest {
         assertThat(context.getBeansOfType(ReliabilityAgentService.class)).isEmpty();
         assertThat(context.getBeansOfType(ReliabilityAgentWorker.class)).isEmpty();
         assertThat(context.getBeansOfType(ReliabilityAgentRunner.class)).isEmpty();
-        assertThat(context.getBeansOfType(ReliabilityToolRegistry.class)).isEmpty();
-        assertThat(context.getBeansOfType(ReliabilityTool.class)).isEmpty();
-        // The shared Kubernetes tools are not created for it either.
-        assertThat(context.getBeansOfType(AgentTool.class)).isEmpty();
+        assertThat(context.getBeansOfType(ReliabilityTools.class)).isEmpty();
+        assertThat(context.getBeansOfType(ReliabilityDataTools.class)).isEmpty();
+        // The shared Kubernetes tools and the guard are not created for it either.
+        assertThat(context.getBeansOfType(ToolGuard.class)).isEmpty();
+        assertThat(context.getBeansOfType(ToolCallbackProvider.class)).isEmpty();
+        assertThat(context.getBeansOfType(ClusterTools.class)).isEmpty();
         assertThat(context.getBeansOfType(AgentKubernetesReader.class)).isEmpty();
     }
 

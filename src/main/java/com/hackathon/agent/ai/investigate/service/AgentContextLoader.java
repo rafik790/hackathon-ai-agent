@@ -9,7 +9,8 @@ import com.hackathon.agent.evidence.repository.FailureEvidenceRepository;
 import com.hackathon.agent.exception.ResourceNotFoundException;
 import com.hackathon.agent.ai.investigate.entity.AgentInvestigationEntity;
 import com.hackathon.agent.ai.investigate.model.InvestigationModel.TargetType;
-import com.hackathon.agent.ai.investigate.tool.AgentToolRegistry;
+import com.hackathon.agent.ai.investigate.AgentInvestigationProperties;
+import com.hackathon.agent.tool.ToolGuard;
 import com.hackathon.agent.repository.PipelineRunRepository;
 import com.hackathon.agent.repository.TaskRunRepository;
 import com.hackathon.agent.ai.analysis.service.FailureAnalysisQueryService;
@@ -35,15 +36,18 @@ public class AgentContextLoader {
     private final PipelineRunRepository pipelineRuns;
     private final FailureEvidenceRepository evidence;
     private final FailureAnalysisQueryService analyses;
-    private final AgentToolRegistry registry;
+    private final ToolGuard guard;
+    private final AgentInvestigationProperties properties;
 
     public AgentContextLoader(TaskRunRepository taskRuns, PipelineRunRepository pipelineRuns, FailureEvidenceRepository evidence,
-                              FailureAnalysisQueryService analyses, AgentToolRegistry registry) {
+                              FailureAnalysisQueryService analyses, ToolGuard guard,
+                              AgentInvestigationProperties properties) {
         this.taskRuns = taskRuns;
         this.pipelineRuns = pipelineRuns;
         this.evidence = evidence;
         this.analyses = analyses;
-        this.registry = registry;
+        this.guard = guard;
+        this.properties = properties;
     }
 
     /** @return sanitized, bounded JSON */
@@ -60,7 +64,7 @@ public class AgentContextLoader {
                     run -> context.put("failedPipelineRun", pipelineRun(run)),
                     () -> context.put("failedPipelineRun", Map.of("name", investigation.getTargetName(), "note", "no longer stored")));
         }
-        return registry.format(context);
+        return guard.format(context, properties.maxToolOutputChars());
     }
 
     private Map<String, Object> pipelineRun(PipelineRunEntity run) {

@@ -102,11 +102,22 @@ public class AiClient {
      * @throws AiProviderException if no usable turn was produced
      */
     public AiResponse converse(String systemPrompt, List<Message> messages, List<ToolCallback> tools, boolean toolsAllowed) {
+        return converse(systemPrompt, messages, tools, toolsAllowed, false);
+    }
+
+    /**
+     * @param oneToolPerTurn the model may ask for at most one tool per turn (Anthropic's disable_parallel_tool_use)
+     */
+    public AiResponse converse(String systemPrompt, List<Message> messages, List<ToolCallback> tools, boolean toolsAllowed,
+                               boolean oneToolPerTurn) {
         AnthropicChatOptions.Builder options = options(null);
         if (!tools.isEmpty()) {
             options.toolCallbacks(tools);
             options.toolChoice(toolsAllowed ? ToolChoice.ofAuto(ToolChoiceAuto.builder().build())
                     : ToolChoice.ofNone(ToolChoiceNone.builder().build()));
+            if (oneToolPerTurn) {
+                options.disableParallelToolUse(true);
+            }
         }
         List<Message> all = new ArrayList<>(messages.size() + 1);
         all.add(new SystemMessage(systemPrompt));

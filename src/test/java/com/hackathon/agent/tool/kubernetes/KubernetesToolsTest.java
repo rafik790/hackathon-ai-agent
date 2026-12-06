@@ -1,7 +1,4 @@
-package com.hackathon.agent.kubernetes.tool;
-
-import com.hackathon.agent.ai.investigate.tool.AgentToolRegistry;
-
+package com.hackathon.agent.tool.kubernetes;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -12,10 +9,11 @@ import com.hackathon.agent.config.KubernetesProperties;
 import com.hackathon.agent.config.MonitoringProperties;
 import com.hackathon.agent.entity.PipelineRunEntity;
 import com.hackathon.agent.enums.ExecutionStatus;
-import com.hackathon.agent.evidence.sanitizer.LogSanitizer;
-import com.hackathon.agent.ai.investigate.AgentInvestigationProperties;
 import com.hackathon.agent.repository.AgentPipelineRunLookup;
-import com.hackathon.agent.kubernetes.tool.AgentTool.ToolArguments;
+import com.hackathon.agent.kubernetes.AgentKubernetesReader;
+import com.hackathon.agent.tool.AgentToolException;
+import com.hackathon.agent.tool.ToolCallRecord;
+import com.hackathon.agent.tool.ToolHarness;
 import com.hackathon.agent.repository.TaskRunRepository;
 import com.hackathon.agent.support.TestEntities;
 import io.fabric8.kubernetes.api.model.EventBuilder;
@@ -31,16 +29,18 @@ import io.fabric8.kubernetes.client.server.mock.KubernetesMockServer;
 import io.fabric8.mockwebserver.http.RecordedRequest;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Optional;
 import java.util.concurrent.TimeUnit;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Tools against Fabric8's in-memory API server: what they return, and that they only ever read.
+ * The shared Kubernetes @Tool components against Fabric8's in-memory API server, called through the tool guard as the
+ * agents call them: what they return, and that they only ever read.
  */
 @EnableKubernetesMockClient
-class AgentToolsTest {
+class KubernetesToolsTest {
 
     static final String NS = "ci";
 
@@ -72,7 +72,7 @@ class AgentToolsTest {
                         .addNewRule().withApiGroups("apps").withResources("deployments").withVerbs("get", "patch").endRule().build()).once();
         server.expect().get().withPath("/apis/rbac.authorization.k8s.io/v1/clusterrolebindings").andReturn(403, "{}").once();
 
-        String result = registry().execute(new ClusterTools().getServiceAccountDetails(reader()), new ToolArguments(sa, NS));
+        String result = run(new ClusterTools(reader()), "get_serviceaccount_details", Map.of("serviceAccountName", sa, "namespace", NS));
 
         assertThat(result).contains("\"roleBindings\":[{\"kind\":\"RoleBinding\",\"name\":\"grants-builder\"")
                 .contains("\"resources\":[\"deployments\"]", "\"verbs\":[\"get\",\"patch\"]")
@@ -95,7 +95,7 @@ class AgentToolsTest {
                         event("Pulling", "Pulling image demo:1", "2026-11-27T10:00:00Z"),
                         event("Failed", "Failed to pull image \"demo:1\": not found", "2026-11-27T10:00:05Z")).build()).once();
 
-        String result = registry().execute(new ClusterTools().getPodEvents(reader()), new ToolArguments("build-pod", NS));
+        String result = run(new ClusterTools(reader()), "get_pod_events", Map.of("podName", "build-pod", "namespace", NS));
 
         assertThat(result).contains("\"eventCount\":2").contains("\"reason\":\"Failed\"");
         assertThat(result.indexOf("Failed to pull")).isLessThan(result.indexOf("Pulling image"));
@@ -112,7 +112,7 @@ class AgentToolsTest {
                         .addNewCondition().withType("Progressing").withStatus("False").withReason("ProgressDeadlineExceeded").endCondition()
                         .endStatus().build()).once();
 
-        String result = registry().execute(new ClusterTools().getDeploymentStatus(reader()), new ToolArguments("demo", NS));
+        String result = run(new ClusterTools(reader()), "get_deployment_status", Map.of("deploymentName", "demo", "namespace", NS));
 
         assertThat(result).contains("\"desiredReplicas\":2", "\"availableReplicas\":1", "\"rolloutComplete\":false",
                 "ProgressDeadlineExceeded", "ghcr.io/acme/demo:2");
@@ -120,7 +120,7 @@ class AgentToolsTest {
 
     @Test
     void missingObjectsAreReportedAsToolErrors() {
-        assertThatThrownBy(() -> new ClusterTools().getDeploymentStatus(reader()).execute(new ToolArguments("missing", NS)))
+        assertThatThrownBy(() -> new ClusterTools(reader()).getDeploymentStatus("missing", NS))
                 .isInstanceOf(AgentToolException.class).hasMessage("Deployment missing not found");
     }
 
@@ -136,7 +136,7 @@ class AgentToolsTest {
                             "childReferences": [{"kind": "TaskRun", "name": "build-1-compile", "pipelineTaskName": "compile"}]}}""").once();
         when(pipelineRuns.findFirstByNamespaceAndPipelineRunNameOrderByIdDesc(NS, "build-1")).thenReturn(Optional.empty());
 
-        String result = registry().execute(tools().getPipelineRunDetails(reader(), pipelineRuns, taskRuns), new ToolArguments("build-1", NS));
+        String result = run(tools(), "get_pipelinerun_details", Map.of("pipelineRunName", "build-1", "namespace", NS));
 
         assertThat(result).contains("\"pipeline\":\"build\"", "\"value\":\"abc123\"", "\"serviceAccountName\":\"builder\"",
                 "build-1-compile", "Tasks Completed: 2 (Failed: 1)")
@@ -151,12 +151,10 @@ class AgentToolsTest {
         when(taskRuns.findByPipelineRun("p0", NS, success.getPipelineRunName())).thenReturn(List.of(
                 TestEntities.taskRun("t0", success, "compile", ExecutionStatus.SUCCEEDED, TestEntities.NOW, 1000L)));
 
-        String result = registry().execute(tools().getPreviousSuccessfulPipelineRun(reader(), pipelineRuns, taskRuns),
-                new ToolArguments("build", NS));
+        String result = run(tools(), "get_previous_successful_pipelinerun", Map.of("pipelineName", "build", "namespace", NS));
 
         assertThat(result).contains("\"pipelineRun\":\"build-p0\"", "\"status\":\"SUCCEEDED\"", "no longer exists in the cluster");
-        assertThatThrownBy(() -> tools().getPreviousSuccessfulPipelineRun(reader(), pipelineRuns, taskRuns)
-                .execute(new ToolArguments("other", NS))).hasMessage("No successful run of pipeline other is stored");
+        assertThatThrownBy(() -> tools().getPreviousSuccessfulPipelineRun("other", NS)).hasMessage("No successful run of pipeline other is stored");
     }
 
     @Test
@@ -173,13 +171,17 @@ class AgentToolsTest {
         return new AgentKubernetesReader(client, new KubernetesProperties(null, null, null, 5000, 5000), monitoring());
     }
 
-    private static RunTools tools() {
-        return new RunTools();
+    private PipelineRunTools tools() {
+        return new PipelineRunTools(reader(), pipelineRuns, taskRuns);
     }
 
-    private static AgentToolRegistry registry() {
-        return new AgentToolRegistry(List.of(), monitoring(), new LogSanitizer(),
-                new AgentInvestigationProperties(true, 8, 10, 300, 6000, 8000, 60000, 2000, 900));
+    /** Calls one tool through the guard; @return its redacted result */
+    private static String run(Object tools, String name, Map<String, ?> arguments) {
+        try (ToolHarness harness = new ToolHarness(monitoring(), tools)) {
+            ToolCallRecord call = harness.call(name, arguments);
+            assertThat(call.status()).as(String.valueOf(call.error())).isEqualTo(ToolCallRecord.Status.SUCCEEDED);
+            return call.result();
+        }
     }
 
     static MonitoringProperties monitoring() {

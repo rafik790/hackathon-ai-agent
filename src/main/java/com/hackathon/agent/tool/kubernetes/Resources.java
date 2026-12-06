@@ -1,4 +1,4 @@
-package com.hackathon.agent.kubernetes.tool;
+package com.hackathon.agent.tool.kubernetes;
 
 import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
 import java.util.ArrayList;
@@ -76,6 +76,10 @@ final class Resources {
     }
 
     /** A map in insertion order that leaves out null values. */
+    static String firstText(Object first, Object second) {
+        return text(first) != null ? text(first) : text(second);
+    }
+
     static Map<String, Object> ordered(Object... keysAndValues) {
         Map<String, Object> map = new LinkedHashMap<>();
         for (int i = 0; i + 1 < keysAndValues.length; i += 2) {

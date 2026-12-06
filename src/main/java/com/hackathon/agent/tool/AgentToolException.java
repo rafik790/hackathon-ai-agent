@@ -1,4 +1,4 @@
-package com.hackathon.agent.kubernetes.tool;
+package com.hackathon.agent.tool;
 
 /**
  * A tool could not read what was asked for. The message is shown to the model and stored, so it must not contain

@@ -1,11 +1,12 @@
-package com.hackathon.agent.kubernetes.tool;
+package com.hackathon.agent.tool.kubernetes;
 
-import static com.hackathon.agent.kubernetes.tool.Resources.list;
-import static com.hackathon.agent.kubernetes.tool.Resources.map;
-import static com.hackathon.agent.kubernetes.tool.Resources.ordered;
-import static com.hackathon.agent.kubernetes.tool.Resources.status;
-import static com.hackathon.agent.kubernetes.tool.Resources.text;
+import static com.hackathon.agent.tool.kubernetes.Resources.list;
+import static com.hackathon.agent.tool.kubernetes.Resources.map;
+import static com.hackathon.agent.tool.kubernetes.Resources.ordered;
+import static com.hackathon.agent.tool.kubernetes.Resources.status;
+import static com.hackathon.agent.tool.kubernetes.Resources.text;
 
+import com.hackathon.agent.ai.investigate.AgentInvestigationProperties;
 import com.hackathon.agent.evidence.client.KubernetesEvidenceClient;
 import com.hackathon.agent.evidence.entity.ContainerEvidenceEntity;
 import com.hackathon.agent.evidence.entity.ContainerLogEntity;
@@ -16,19 +17,27 @@ import com.hackathon.agent.evidence.repository.ContainerLogRepository;
 import com.hackathon.agent.evidence.repository.FailureEvidenceRepository;
 import com.hackathon.agent.evidence.sanitizer.LogSanitizer;
 import com.hackathon.agent.evidence.sanitizer.TailBuffer;
-import com.hackathon.agent.ai.investigate.AgentInvestigationProperties;
 import com.hackathon.agent.repository.AgentTaskRunLookup;
+import com.hackathon.agent.kubernetes.AgentKubernetesReader;
+import com.hackathon.agent.tool.AgentToolException;
+import com.hackathon.agent.tool.AgentToolsCondition;
+import com.hackathon.agent.tool.validation.KubernetesName;
+import com.hackathon.agent.tool.validation.MonitoredNamespace;
 import io.fabric8.kubernetes.api.model.GenericKubernetesResource;
+import jakarta.validation.constraints.NotNull;
 import java.io.IOException;
 import java.io.InputStream;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.context.annotation.Conditional;
 import org.springframework.stereotype.Component;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.validation.annotation.Validated;
 
 /**
  * Logs of the failed containers of a TaskRun. Uses the logs that evidence collection already stored and redacted;
@@ -36,7 +45,8 @@ import org.springframework.transaction.annotation.Transactional;
  */
 @Component
 @Conditional(AgentToolsCondition.class)
-public class LogTool implements AgentTool {
+@Validated
+public class LogTools {
 
     static final int MAX_CONTAINERS = 3;
     static final int LIVE_TAIL_LINES = 200;
@@ -50,7 +60,7 @@ public class LogTool implements AgentTool {
     private final LogSanitizer sanitizer;
     private final AgentInvestigationProperties properties;
 
-    public LogTool(AgentTaskRunLookup taskRuns, FailureEvidenceRepository evidence, ContainerEvidenceRepository containers,
+    public LogTools(AgentTaskRunLookup taskRuns, FailureEvidenceRepository evidence, ContainerEvidenceRepository containers,
                    ContainerLogRepository logs, AgentKubernetesReader reader, ObjectProvider<KubernetesEvidenceClient> liveLogs,
                    LogSanitizer sanitizer, AgentInvestigationProperties properties) {
         this.taskRuns = taskRuns;
@@ -63,36 +73,22 @@ public class LogTool implements AgentTool {
         this.properties = properties;
     }
 
-    @Override
-    public String name() {
-        return "get_taskrun_logs";
-    }
-
-    @Override
-    public String description() {
-        return "The end of the logs of the failed containers (steps) of a TaskRun, with container name, exit code and termination reason. "
-                + "Use it for build, test, script and permission errors that a step reports.";
-    }
-
-    @Override
-    public String resourceNameMeaning() {
-        return "TaskRun name";
-    }
-
-    @Override
+    @Tool(name = "get_taskrun_logs", description = "The end of the logs (secrets redacted) of the failed containers (steps) of a TaskRun, with container name, exit code and termination reason. Use it for build, test, script and permission errors that a step reports.")
     @Transactional(readOnly = true)
-    public Map<String, Object> execute(ToolArguments arguments) {
-        List<Map<String, Object>> stored = taskRuns.findFirstByNamespaceAndTaskRunNameOrderByIdDesc(arguments.namespace(), arguments.resourceName())
+    public Map<String, Object> getTaskRunLogs(
+            @ToolParam(description = "TaskRun name") @NotNull @KubernetesName String taskRunName,
+            @ToolParam(description = "Monitored Kubernetes namespace") @NotNull @MonitoredNamespace String namespace) {
+        List<Map<String, Object>> stored = taskRuns.findFirstByNamespaceAndTaskRunNameOrderByIdDesc(namespace, taskRunName)
                 .map(taskRun -> storedLogs(taskRun.getId()))
                 .orElse(List.of());
-        Map<String, Object> result = ordered("taskRun", arguments.resourceName());
+        Map<String, Object> result = ordered("taskRun", taskRunName);
         if (!stored.isEmpty()) {
             result.put("source", "logs stored by evidence collection");
             result.put("containers", stored);
             return result;
         }
         result.put("source", "cluster");
-        result.put("containers", liveLogs(arguments));
+        result.put("containers", liveLogs(namespace, taskRunName));
         return result;
     }
 
@@ -128,12 +124,12 @@ public class LogTool implements AgentTool {
         return result;
     }
 
-    private List<Map<String, Object>> liveLogs(ToolArguments arguments) {
-        GenericKubernetesResource taskRun = reader.taskRun(arguments.namespace(), arguments.resourceName())
-                .orElseThrow(() -> new AgentToolException("TaskRun " + arguments.resourceName() + " not found"));
+    private List<Map<String, Object>> liveLogs(String namespace, String taskRunName) {
+        GenericKubernetesResource taskRun = reader.taskRun(namespace, taskRunName)
+                .orElseThrow(() -> new AgentToolException("TaskRun " + taskRunName + " not found"));
         String pod = text(status(taskRun).get("podName"));
         if (pod == null) {
-            throw new AgentToolException("TaskRun " + arguments.resourceName() + " has no Pod, so there are no logs");
+            throw new AgentToolException("TaskRun " + taskRunName + " has no Pod, so there are no logs");
         }
         List<Map<?, ?>> failed = list(status(taskRun).get("steps")).stream().map(Resources::map)
                 .filter(step -> map(step.get("terminated")).get("exitCode") instanceof Number code && code.intValue() != 0)
@@ -148,7 +144,7 @@ public class LogTool implements AgentTool {
             Map<String, Object> entry = ordered("container", container, "exitCode", terminated.get("exitCode"),
                     "reason", text(terminated.get("reason")), "terminationReason", text(step.get("terminationReason")));
             entry.put("log", client == null || container == null ? "not available: evidence collection is disabled"
-                    : readLog(client, arguments.namespace(), pod, container, budget));
+                    : readLog(client, namespace, pod, container, budget));
             result.add(entry);
         }
         return result;

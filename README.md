@@ -52,7 +52,7 @@ flowchart LR
         EV["evidence<br/>(Pod details, logs, redaction)"]
         RES["resolution"]
         CL["cluster<br/>(health, explorer)"]
-        KT["kubernetes + kubernetes.tool<br/>(read-only Fabric8 client,<br/>shared allowlisted tools)"]
+        KT["kubernetes + tool<br/>(read-only Fabric8 client,<br/>shared @Tool components, tool guard)"]
 
         subgraph AI["ai (four capabilities)"]
             AN["ai.analysis<br/>automatic failure analysis"]
@@ -102,12 +102,12 @@ Key points:
 ## 5. Four AI capabilities and their responsibilities
 
 These are four separate features with their own packages, tables, endpoints and feature flags. They share only
-`config.ai` (client, quota) and `kubernetes.tool` (read-only tools).
+`config.ai` (client, quota) and `tool` (the read-only `@Tool` components and the guard that runs them; see section 17).
 
 | Package | Capability | Trigger | Flag | Scope | Talks to Kubernetes |
 |---|---|---|---|---|---|
 | `ai.analysis` | **Failure analysis**: explains one failed TaskRun from its collected evidence (structured JSON output, validated against the evidence) | **Automatic** scheduler for newly collected evidence, or `POST /api/v1/failure-evidence/{id}/analyse` | `AI_ENABLED` | One TaskRun attempt | No (reads the database) |
-| `ai.investigate` | **Agent investigation**: a step-by-step agent chooses one read-only tool per step (JSON decision protocol) until it can report the root cause | **On request**: `POST /api/v1/agent-investigations` (the "Investigate" button in the UI) | `AGENT_INVESTIGATION_ENABLED` + `AI_ENABLED` | One failed PipelineRun or TaskRun | Yes, read-only tools |
+| `ai.investigate` | **Agent investigation**: a step-by-step agent calls one read-only tool per step (native Spring AI tool calling) until it can report the root cause; the report is a separate structured answer | **On request**: `POST /api/v1/agent-investigations` (the "Investigate" button in the UI) | `AGENT_INVESTIGATION_ENABLED` + `AI_ENABLED` | One failed PipelineRun or TaskRun | Yes, read-only tools |
 | `ai.pattern` | **Failure pattern analysis**: groups all failures of a period and asks the model once to combine groups into recurring patterns | **On request**: `POST /api/v1/failure-pattern-analyses` | `AGENT_PATTERNS_ENABLED` + `AI_ENABLED` | A period (7/30/90 days or custom) | No (database only) |
 | `ai.reliability` | **Interactive reliability agent**: answers natural-language questions in a conversation using **native Spring AI tool calling** within a bounded loop | **On request**: questions on the Reliability Agent page or `POST /api/v1/reliability-agent/conversations` | `INTERACTIVE_RELIABILITY_AGENT_ENABLED` + `AI_ENABLED` | Free questions about runs, failures, resolutions and the cluster | Yes, read-only tools |
 
@@ -180,12 +180,13 @@ hackathon-ai-agent/
     ├── resources/db/migration/V1..V9__*.sql                        Flyway migrations
     └── java/com/hackathon/agent/
         ├── ai/analysis/      Failure analysis: scheduler, processor, prompt, parser and evidence validation, API
-        ├── ai/investigate/   Agent investigation: decision protocol, runner/worker, tool registry, API
+        ├── ai/investigate/   Agent investigation: prompts, report parser and validator, runner/worker, API
         ├── ai/pattern/       Failure pattern analysis: grouping, prompt, report builder, worker, API
-        ├── ai/reliability/   Interactive reliability agent: Spring AI tool callbacks, bounded loop, API
+        ├── ai/reliability/   Interactive reliability agent: database @Tools, its tool allowlist, bounded loop, API
         ├── config/ai/        Shared AI infrastructure: AiChatConfig, AiClient (ChatClient), MockChatModel,
         │                     AiProviderException, quota (AiQuotaService), provider pause, properties
-        ├── kubernetes/       Fabric8 client config, Tekton client; kubernetes/tool: shared read-only agent tools
+        ├── kubernetes/       Fabric8 client config, Tekton client, read-only readers used by the agent tools
+        ├── tool/             Agent tools: ToolGuard, ToolRun, validation constraints; tool/kubernetes: shared @Tool components
         ├── collector/, scheduler/, service/, repository/, entity/, dto/, mapper/, controller/   Tekton history, metrics, API
         ├── evidence/         Failure evidence collection and log sanitizer
         ├── resolution/       Resolution tracking
@@ -410,11 +411,11 @@ properties; the existing `ai.*` properties and environment variables configure i
   * `mock`: `MockChatModel`, which makes no network calls.
 * `config/ai/AiClient` is the one entry point of all four capabilities. It uses Spring AI's `ChatClient`:
   * `generate(...)` sends a system and user message with a **JSON schema** (Anthropic structured output, plus
-    `ANTHROPIC_EFFORT` if set). Analysis, investigation and pattern use it. The investigation keeps its own
-    one-decision-per-step JSON protocol.
-  * `converse(...)` sends a conversation with **tool definitions** (`ToolCallback`s). The Reliability Agent uses it.
-    Spring AI's automatic tool execution is switched off for these requests, so the agent validates, budgets and
-    runs every tool call itself. The final turn is sent with `tool_choice: none`.
+    `ANTHROPIC_EFFORT` if set). Analysis, pattern analysis and the investigation's final report use it.
+  * `converse(...)` sends a conversation with **tool definitions** (`ToolCallback`s). Both agents use it; the
+    investigation asks for one tool call per turn (`disable_parallel_tool_use`). Spring AI's automatic tool
+    execution is switched off for these requests: the agent runs the requested calls through the tool guard
+    (below). The Reliability Agent's final turn is sent with `tool_choice: none`.
 * Errors are mapped to `AiProviderException` categories: `AUTHENTICATION`, `INVALID_REQUEST`, `QUOTA_EXCEEDED`,
   `REFUSED` and `TRUNCATED` are final; `RATE_LIMITED` (with `retry-after`), `TIMEOUT`, `UNAVAILABLE` and
   `INVALID_RESPONSE` can be retried. Refusals, `max_tokens` truncation and empty answers are rejected, but their
@@ -425,9 +426,52 @@ Known behavior differences from the earlier direct SDK integration:
 1. Spring AI's HTTP client retries a request once on its own when Anthropic answers HTTP 408 (timeout). Other
    errors are not retried by the client.
 2. Spring AI sends only `properties` and `required` of a tool's top-level input schema to the model.
-   `additionalProperties: false` is not sent, but the tool registry still refuses unknown arguments.
+   `additionalProperties: false` is not sent, but the tool guard still refuses unknown arguments.
 3. A refused or failed tool call is returned to the model as text starting with `Refused:` or `Tool failed:`
    instead of with Anthropic's `is_error` flag.
+
+Fields inside an object argument (the `filters` of `inspect_kubernetes_resources`) show the model only a length
+limit, not their regular expression. With the long label-selector pattern in the schema, the model often put filters
+such as `ready` or `phase` at the top level, which was refused and cost a tool call. Bean Validation still checks the
+full patterns before a tool runs.
+
+### Agent tools (`@Tool`)
+
+Every tool the agents can call is a Spring AI `@Tool` method on a Spring component; its parameters are described with
+`@ToolParam` and constrained with Bean Validation. There is no other tool interface or registry.
+
+| Component | Tools | Used by |
+|---|---|---|
+| `tool.kubernetes.PipelineRunTools` | `get_pipelinerun_details`, `get_previous_successful_pipelinerun` | both agents (the second: investigation only) |
+| `tool.kubernetes.TaskRunTools` | `get_taskrun_details` | both agents |
+| `tool.kubernetes.LogTools` | `get_taskrun_logs` (logs stored by evidence collection, else the live Pod) | both agents |
+| `tool.kubernetes.ClusterTools` | `get_pod_events`, `get_deployment_status`, `get_serviceaccount_details` | both agents |
+| `tool.kubernetes.KubernetesResourceTools` | `inspect_kubernetes_resources` (list-only, allowlisted types) | Reliability Agent |
+| `ai.reliability.tool.ReliabilityDataTools` | `search_pipeline_runs`, `search_failed_task_runs`, `get_failure_analysis`, `get_failure_patterns`, `get_resolution_history`, `compare_pipeline_runs` | Reliability Agent |
+
+How a tool call runs:
+
+1. `MethodToolCallbackProvider` turns the `@Tool` methods into `ToolCallback`s with generated JSON schemas
+   (`tool.ToolsConfig`, `ai.reliability.tool.ReliabilityToolsConfig`).
+2. `tool.ToolGuard` collects them. **A tool is offered to the model only if the agent names it in its allowlist**
+   (`AgentInvestigationRunner.TOOLS`, `ReliabilityTools.APPROVED`); being a Spring bean is not enough. The guard adds
+   the monitored namespaces as the allowed values of every `namespace` argument.
+3. The model's tool calls are executed by Spring AI's `DefaultToolCallingManager`. Each approved callback is wrapped by
+   the guard, which, in this order: requires the agent run (`ToolRun`, passed in Spring AI's `ToolContext`; without it
+   no tool runs), refuses calls beyond the run's tool budget or deadline, refuses unknown, missing or wrongly typed
+   arguments, refuses a repeated call with the same arguments, runs the tool, and redacts (`LogSanitizer`) and bounds
+   the result. Unknown tool names are refused by the manager's fallback resolver, also through the guard.
+4. The tool components are `@Validated`: Spring checks the constraints on every invocation, whoever calls them.
+   `@KubernetesName` (RFC 1123 name, at most 253 characters) and `@MonitoredNamespace` (one of
+   `MONITORING_NAMESPACES`) are the shared constraints; `inspect_kubernetes_resources` also validates its filters
+   and refuses combinations that do not fit the resource type.
+5. The guard classifies the outcome (`SUCCEEDED`, `FAILED`, `REJECTED`) and the agent records it (investigation
+   step or reliability tool call) before the model sees the result.
+
+Extensions of Spring AI, and why: the guard wrapper and the fallback resolver for unknown names are the only ones.
+Spring AI's automatic tool execution would run tools inside one model request, without the per-request quota, the
+run's budget, the audit record of refused calls, or result redaction. The agents' loops stay in the application for
+the same reasons (quota per model request, usage records, context compaction, the forced final turn or report).
 
 ## 18. Gradle build instructions
 
@@ -747,7 +791,14 @@ What happens **automatically** and what happens **on request**:
    You can use `pipelineRunName` instead of `taskRunName`. The response is 202 with the queued investigation, or the
    one already running for that run. The status goes from `PENDING` to `RUNNING` to `COMPLETED` (root cause,
    confidence, report) or `FAILED` (with the reason). `/steps` shows each tool, its arguments, the reasoning and the
-   result summary. Other answers: 409 while the feature or AI is disabled or the run did not fail; 429 when the
+   result summary.
+
+   How it works: the model is offered seven read-only tools (`get_pipelinerun_details`, `get_taskrun_details`,
+   `get_taskrun_logs`, `get_pod_events`, `get_deployment_status`, `get_serviceaccount_details`,
+   `get_previous_successful_pipelinerun`) and calls one per turn; each call is one step, and its result is shown to
+   the model as `[step N]`. When the model stops calling tools, or the tool budget (`AGENT_INVESTIGATION_MAX_TOOL_CALLS`)
+   or the last step is reached, it is asked for the final report in a separate structured request without tools. The
+   report's evidence must quote the cited step; an invalid report is recorded as a step and asked for again. Other answers: 409 while the feature or AI is disabled or the run did not fail; 429 when the
    quota is exhausted.
 
 ## 28. Using the interactive Reliability Agent
@@ -771,16 +822,17 @@ Enable it with `INTERACTIVE_RELIABILITY_AGENT_ENABLED=true`, `AI_ENABLED=true` a
   Send follow-up questions to `POST /api/v1/reliability-agent/conversations/<id>/messages`.
 
 How it works: the model gets the question, the conversation and the tool definitions, and asks for tools through
-Spring AI tool calling. `ReliabilityToolRegistry` validates each call before it runs: only allowlisted tools, known
-and typed arguments, monitored namespaces only, no duplicate calls, and the budget. Results are redacted and
+Spring AI tool calling. The shared tool guard (section 17) checks each call before it runs: only allowlisted tools,
+known and typed arguments, monitored namespaces only, no duplicate calls, and the budget. Results are redacted and
 bounded. The loop stops at the final answer or at a limit (iterations, tool calls, timeout, quota). The last
 iteration forbids tools. In the final answer, facts must cite successful tool calls, and destructive
 recommendations are removed.
 
-Tools, all read-only: `search_pipeline_runs`, `search_failed_task_runs`, `get_pipeline_run_details`,
-`get_task_run_details`, `get_task_run_logs`, `inspect_service_account_permissions`, `inspect_deployment_status`,
-`get_related_kubernetes_events`, `get_failure_analysis`, `get_failure_patterns`, `get_resolution_history`,
-`compare_pipeline_runs`, `inspect_kubernetes_resources` (list-only; no Secrets or ConfigMaps).
+Tools, all read-only: `search_pipeline_runs`, `search_failed_task_runs`, `get_pipelinerun_details`,
+`get_taskrun_details`, `get_taskrun_logs`, `get_serviceaccount_details`, `get_deployment_status`, `get_pod_events`,
+`get_failure_analysis`, `get_failure_patterns`, `get_resolution_history`, `compare_pipeline_runs`,
+`inspect_kubernetes_resources` (list-only; no Secrets or ConfigMaps). The Kubernetes tools are the same components the
+investigation uses.
 
 ## 29. API endpoint overview
 
@@ -860,8 +912,8 @@ The full contract is in the OpenAPI document.
 ## 32. Security and responsible-AI considerations
 
 * **Read-only Kubernetes access.** One Fabric8 client, `get`/`list` only. No shell, `kubectl`, `exec`, SQL or
-  arbitrary API paths are reachable from the model. Agent tools are a fixed allowlist with validated arguments,
-  limited to `MONITORING_NAMESPACES`. Secrets and ConfigMaps are never read. Sensitive-looking Tekton parameters are
+  arbitrary API paths are reachable from the model. Each agent has a fixed tool allowlist; arguments are validated
+  by the tool guard and by Bean Validation on the tool components, and limited to `MONITORING_NAMESPACES`. Secrets and ConfigMaps are never read. Sensitive-looking Tekton parameters are
   hidden.
 * **Least-privilege RBAC.** The references grant only what the existing features use (section 23).
 * **Credentials.** `ANTHROPIC_API_KEY` and `DB_PASSWORD` come from the environment or a Secret. They are never logged
@@ -890,8 +942,8 @@ The full contract is in the OpenAPI document.
 * Run a single replica. Several replicas are safe for the data but wasteful, and the collector status is in memory.
 * Logs of cancelled or timed-out TaskRuns are usually gone (Tekton deletes their Pods). Expired evidence logs are not
   deleted automatically yet.
-* The agent investigation runs one investigation at a time per instance and does not retry provider errors. The mock
-  provider cannot drive it.
+* The agent investigation runs one investigation at a time per instance and does not retry provider errors. With the
+  mock provider it calls no tools, so its report holds only the mock's placeholder text.
 * The Reliability Agent's time limit is checked between steps, so one slow model request can exceed it. That request
   is bounded by `ANTHROPIC_TIMEOUT_MS`.
 * Behavior differences of the Spring AI integration are listed in section 17: one automatic retry on HTTP 408,
