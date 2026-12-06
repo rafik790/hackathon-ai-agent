@@ -9,6 +9,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyBoolean;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
@@ -18,6 +19,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
 import com.hackathon.agent.config.ai.AiClient;
+import org.springframework.ai.chat.messages.AssistantMessage.ToolCall;
+import org.springframework.ai.chat.messages.Message;
+import org.springframework.ai.chat.messages.ToolResponseMessage;
 import com.hackathon.agent.config.ai.AiProviderException;
 import com.hackathon.agent.config.ai.AiRequest;
 import com.hackathon.agent.config.ai.AiResponse;
@@ -39,6 +43,8 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.List;
+import java.util.Map;
+import java.util.stream.Collectors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -55,12 +61,12 @@ import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.ResultActions;
 
 /**
- * Pattern analyses through the full application context and the V7 schema. The LLM is mocked; no cluster, provider
+ * Pattern analyses through the full application context and the V7 and V10 schema. The LLM is mocked; no cluster, provider
  * or network is needed. Runs on H2 unless AGENT_TEST_DB_URL points to another database.
  */
 @SpringBootTest(properties = {
-        "ai.enabled=true", "ai.provider=mock", "ai.analysis.initial-delay-ms=86400000", "ai.analysis.daily-limit=3",
-        "agent.patterns.enabled=true",
+        "ai.enabled=true", "ai.provider=mock", "ai.analysis.initial-delay-ms=86400000", "ai.analysis.daily-limit=" + FailurePatternIntegrationTest.DAILY_LIMIT,
+        "agent.patterns.enabled=true", "agent.patterns.max-tool-calls=6",
         // The worker is started but must not interfere; tests process analyses themselves.
         "agent.patterns.poll-interval-ms=86400000",
         "spring.datasource.url=${AGENT_TEST_DB_URL:jdbc:h2:mem:patterns;MODE=PostgreSQL;DATABASE_TO_LOWER=TRUE;"
@@ -70,6 +76,7 @@ import org.springframework.test.web.servlet.ResultActions;
 @ActiveProfiles("test")
 class FailurePatternIntegrationTest {
 
+    static final int DAILY_LIMIT = 30;
     static final Instant NOW = Instant.parse("2026-11-28T12:00:00Z");
     static final String ANSWER = """
             {"summary": "Two recurring patterns: a failing unit test and a missing deploy permission.",
@@ -110,8 +117,16 @@ class FailurePatternIntegrationTest {
     JdbcTemplate jdbc;
 
     Instant now = NOW;
+    /** Script of the model: {@link Turn}s with tool calls, report JSON strings, exceptions to throw. */
     final Deque<Object> answers = new ArrayDeque<>();
+    /** The report requests. */
     final List<AiRequest> requests = new ArrayList<>();
+    /** The conversation of each tool turn, as text. */
+    final List<String> conversations = new ArrayList<>();
+
+    /** A model turn that calls one tool. */
+    record Turn(String text, ToolCall call) {
+    }
     final List<TaskRunEntity> unitTests = new ArrayList<>();
     final List<PipelineRunEntity> runs = new ArrayList<>();
 
@@ -122,8 +137,29 @@ class FailurePatternIntegrationTest {
         when(provider.name()).thenReturn("test-provider");
         when(provider.model()).thenReturn("test-model");
         when(provider.consumesQuota()).thenReturn(true);
+        when(provider.converse(any(), any(), any(), anyBoolean(), anyBoolean())).thenAnswer(call -> {
+            List<Message> messages = call.getArgument(1);
+            conversations.add(messages.stream().map(m -> m instanceof ToolResponseMessage r
+                    ? r.getResponses().stream().map(ToolResponseMessage.ToolResponse::responseData).collect(Collectors.joining("\n"))
+                    : String.valueOf(m.getText())).collect(Collectors.joining("\n")));
+            assertThat((Boolean) call.getArgument(4)).as("one tool per turn").isTrue();
+            Object next = answers.peek();
+            if (next instanceof RuntimeException e) {
+                answers.poll();
+                throw e;
+            }
+            if (next instanceof Turn turn) {
+                answers.poll();
+                return AiFixtures.response(turn.text(), List.of(turn.call()), "test-provider", "test-model", new AiUsage(100, 20));
+            }
+            // A report (or nothing) is next: the model stops calling tools.
+            return AiFixtures.response("I have enough evidence.", "test-provider", "test-model", new AiUsage(100, 20));
+        });
         when(provider.generate(any())).thenAnswer(call -> {
             requests.add(call.getArgument(0));
+            while (answers.peek() instanceof Turn) {
+                answers.poll();
+            }
             Object next = answers.isEmpty() ? ANSWER : answers.poll();
             if (next instanceof RuntimeException e) {
                 throw e;
@@ -134,6 +170,7 @@ class FailurePatternIntegrationTest {
 
     @AfterEach
     void cleanUp() {
+        jdbc.update("delete from failure_pattern_analysis_step");
         jdbc.update("delete from failure_pattern_analysis");
         jdbc.update("delete from resolution_history");
         jdbc.update("delete from resolution_record");
@@ -249,7 +286,7 @@ class FailurePatternIntegrationTest {
     void anExhaustedQuotaIsReportedBeforeAnythingIsQueued() throws Exception {
         jdbc.update("delete from ai_quota where provider = 'test-provider'");
         jdbc.update("insert into ai_quota (provider, created_at) values ('test-provider', ?)", Timestamp.from(NOW));
-        for (int i = 0; i < 3; i++) {
+        for (int i = 0; i < DAILY_LIMIT; i++) {
             jdbc.update("insert into ai_invocation (provider, invoked_at) values ('test-provider', ?)", Timestamp.from(NOW.minusSeconds(60)));
         }
         start("{\"period\": \"LAST_7_DAYS\"}").andExpect(status().isTooManyRequests());
@@ -264,6 +301,11 @@ class FailurePatternIntegrationTest {
     void theReportCombinesTheModelsJudgementWithFiguresComputedFromTheDatabase() throws Exception {
         history();
         long resolutionRows = count("resolution_record") + count("resolution_history");
+        // The agent explores: statistics, every group, the details of the largest, then whether two groups are one problem.
+        answers.add(tool("get_failure_statistics", Map.of()));
+        answers.add(tool("get_failure_groups", Map.of("minOccurrences", 1)));
+        answers.add(tool("get_failure_group_details", Map.of("groupId", "G1")));
+        answers.add(tool("compare_failure_groups", Map.of("groupIds", List.of("G2", "G4"))));
         long id = idOf(start("{\"period\": \"LAST_7_DAYS\", \"namespace\": \"ci\"}"));
 
         worker.processPending();
@@ -273,7 +315,10 @@ class FailurePatternIntegrationTest {
                 .andExpect(jsonPath("$.failedTaskRuns").value(6))
                 .andExpect(jsonPath("$.patternCount").value(2))
                 .andExpect(jsonPath("$.provider").value("test-provider"))
-                .andExpect(jsonPath("$.inputTokens").value(1000))
+                // Five tool turns (four calls, then stop) and the report.
+                .andExpect(jsonPath("$.inputTokens").value(5 * 100 + 1000))
+                .andExpect(jsonPath("$.stepCount").value(5))
+                .andExpect(jsonPath("$.toolCallCount").value(4))
                 .andExpect(jsonPath("$.summary").value(containsString("Two recurring patterns")))
                 .andExpect(jsonPath("$.report.aiAnalysed").value(true))
                 .andExpect(jsonPath("$.report.statistics.totalPipelineRuns").value(6))
@@ -324,11 +369,26 @@ class FailurePatternIntegrationTest {
                 .andExpect(jsonPath("$.report.limitations", hasItem(containsString("destructive"))))
                 .andExpect(jsonPath("$.report.limitations", hasItem(containsString("2 of 6 failed TaskRuns have no AI failure analysis"))));
 
-        // One question to the model, without secrets and without data outside the period or namespace.
+        // Every step is persisted: the tools the agent chose, with their sanitized results, then the report.
+        mvc.perform(get("/api/v1/failure-pattern-analyses/{id}/steps", id)).andExpect(status().isOk())
+                .andExpect(jsonPath("$", hasSize(5)))
+                .andExpect(jsonPath("$[0].toolName").value("get_failure_statistics"))
+                .andExpect(jsonPath("$[0].status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$[0].reasoning").value("Next I call get_failure_statistics"))
+                .andExpect(jsonPath("$[0].resultSummary").value(containsString("\"failedTaskRuns\":6")))
+                .andExpect(jsonPath("$[2].arguments.groupId").value("G1"))
+                .andExpect(jsonPath("$[3].resultSummary").value(containsString("\"sameCategory\":false")))
+                .andExpect(jsonPath("$[4].action").value("FINAL_REPORT"))
+                .andExpect(jsonPath("$[4].status").value("COMPLETED"));
+        // The first question holds only the scope; the data came from the tools.
+        assertThat(conversations.getFirst()).contains("Namespace: ci").doesNotContain("OrderServiceTest", "G1");
+        // One report request, built from the tool results, without secrets or data outside the period or namespace.
         assertThat(requests).hasSize(1);
         String prompt = requests.getFirst().userPrompt();
-        assertThat(prompt).contains("\"id\":\"G1\"", "OrderServiceTest", "\"groupedBecause\":").doesNotContain("hunter2secret", "p-old", "p-stg", "staging");
-        assertThat(count("ai_invocation")).isEqualTo(1);
+        assertThat(prompt).contains("may cite: G1, G2, G3, G4", "[step 1] get_failure_statistics", "OrderServiceTest", "\"groupedBecause\":")
+                .doesNotContain("hunter2secret", "p-old", "p-stg", "staging");
+        assertThat(String.join("\n", conversations)).doesNotContain("hunter2secret", "p-old", "p-stg");
+        assertThat(count("ai_invocation")).isEqualTo(6);
         // Read-only: no resolution was created or changed.
         assertThat(count("resolution_record") + count("resolution_history")).isEqualTo(resolutionRows);
         assertThat(jdbc.queryForObject("select status from resolution_record where task_run_id = ?", String.class,
@@ -347,6 +407,7 @@ class FailurePatternIntegrationTest {
                 .andExpect(jsonPath("$.report.statistics.failedTaskRuns").value(0))
                 .andExpect(jsonPath("$.summary").value("No PipelineRun or TaskRun failed in this period."));
         verify(provider, never()).generate(any());
+        verify(provider, never()).converse(any(), any(), any(), anyBoolean(), anyBoolean());
     }
 
     @Test
@@ -370,14 +431,70 @@ class FailurePatternIntegrationTest {
     @Test
     void anUnreadableAnswerFailsTheAnalysisGracefully() throws Exception {
         history();
+        // Asked twice; neither answer is a JSON object.
         answers.add("I think the tests are flaky.");
+        answers.add("Still no JSON.");
         long id = idOf(start("{\"period\": \"LAST_7_DAYS\"}"));
 
         worker.processPending();
 
         read(id).andExpect(jsonPath("$.status").value("FAILED"))
                 .andExpect(jsonPath("$.errorMessage").value(containsString("could not be used")))
-                .andExpect(jsonPath("$.report.statistics.failedTaskRuns").value(7));
+                .andExpect(jsonPath("$.report.statistics.failedTaskRuns").value(7))
+                .andExpect(jsonPath("$.stepCount").value(2));
+        mvc.perform(get("/api/v1/failure-pattern-analyses/{id}/steps", id))
+                .andExpect(jsonPath("$[*].action", org.hamcrest.Matchers.contains("INVALID", "INVALID")));
+    }
+
+    @Test
+    void theAgentCanStopEarlyAndOnlyExaminedGroupsReachTheReport() throws Exception {
+        history();
+        // Only the details of the unit tests; the answer also cites G2 and G4, which the agent never saw.
+        answers.add(tool("get_failure_group_details", Map.of("groupId", "G1")));
+        long id = idOf(start("{\"period\": \"LAST_7_DAYS\", \"namespace\": \"ci\"}"));
+
+        worker.processPending();
+
+        read(id).andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.toolCallCount").value(1))
+                .andExpect(jsonPath("$.patternCount").value(1))
+                .andExpect(jsonPath("$.report.patterns[0].title").value("OrderServiceTest fails repeatedly"))
+                // G1 is the only recurring group, and it was examined.
+                .andExpect(jsonPath("$.report.limitations", not(hasItem(containsString("recurring failure groups")))))
+                .andExpect(jsonPath("$.report.limitations", hasItem(containsString("referred to no known failure group"))));
+    }
+
+    @Test
+    void refusedToolCallsAreRecordedAndTheBudgetForcesTheReport() throws Exception {
+        history();
+        // Not approved for this agent, invalid arguments, a repetition, then more calls than the budget of 6 allows.
+        answers.add(tool("get_taskrun_logs", Map.of("taskRunName", "t-deploy", "namespace", "ci")));
+        answers.add(tool("get_failure_groups", Map.of("namespace", "staging")));
+        answers.add(tool("get_failure_group_details", Map.of("groupId", "G1")));
+        answers.add(tool("get_failure_group_details", Map.of("groupId", "G1")));
+        for (int i = 2; i <= 4; i++) {
+            answers.add(tool("get_failure_group_details", Map.of("groupId", "G" + i)));
+        }
+        for (int i = 0; i < 6; i++) {
+            answers.add(tool("get_failure_groups", Map.of("offset", i)));
+        }
+        long id = idOf(start("{\"period\": \"LAST_7_DAYS\", \"namespace\": \"ci\"}"));
+
+        worker.processPending();
+
+        read(id).andExpect(jsonPath("$.status").value("COMPLETED"))
+                .andExpect(jsonPath("$.toolCallCount").value(6));
+        mvc.perform(get("/api/v1/failure-pattern-analyses/{id}/steps", id))
+                .andExpect(jsonPath("$[0].toolName").value(nullValue()))
+                .andExpect(jsonPath("$[0].status").value("REJECTED"))
+                .andExpect(jsonPath("$[0].errorMessage").value(containsString("Unknown tool 'get_taskrun_logs'")))
+                .andExpect(jsonPath("$[1].errorMessage").value(containsString("unknown argument 'namespace'")))
+                .andExpect(jsonPath("$[2].status").value("SUCCEEDED"))
+                .andExpect(jsonPath("$[3].errorMessage").value(containsString("already called")))
+                .andExpect(jsonPath("$[-1].action").value("FINAL_REPORT"));
+        // The report was forced once the budget was used: no tool turn after the sixth executed call.
+        assertThat(conversations).hasSize(9);
+        assertThat(requests).hasSize(1);
     }
 
     @Test
@@ -416,6 +533,11 @@ class FailurePatternIntegrationTest {
     }
 
     // ---------------------------------------------------------------- helpers
+
+    static Turn tool(String name, Map<String, Object> arguments) {
+        return new Turn("Next I call " + name, new ToolCall("call-" + name, "function", name,
+                tools.jackson.databind.json.JsonMapper.builder().build().writeValueAsString(arguments)));
+    }
 
     private ResultActions start(String body) throws Exception {
         return mvc.perform(post("/api/v1/failure-pattern-analyses").contentType(MediaType.APPLICATION_JSON).content(body));

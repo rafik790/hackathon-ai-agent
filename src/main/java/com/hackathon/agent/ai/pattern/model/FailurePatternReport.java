@@ -2,6 +2,7 @@ package com.hackathon.agent.ai.pattern.model;
 
 import com.hackathon.agent.ai.investigate.model.AgentReport.Team;
 import com.hackathon.agent.ai.pattern.model.PatternModel.PatternConfidence;
+import com.hackathon.agent.ai.pattern.model.PatternModel.PatternPriority;
 import com.hackathon.agent.resolution.model.ResolutionStatus;
 import java.math.BigDecimal;
 import java.time.Instant;
@@ -57,9 +58,11 @@ public record FailurePatternReport(
 
     /**
      * @param percentage share of the sampled failed TaskRuns
-     * @param confidenceReason why the confidence was lowered, if it was
+     * @param confidenceReason  the agent's explanation of the confidence and, if the backend lowered it, why; null in
+     *                          older reports when it was not lowered
      * @param signatureGroupIds groups of {@link #signatureGroups} the pattern consists of
      * @param groupingEvidence  for each of these groups: its error signature and why its failures belong together
+     * @param priority          how urgent the agent judged the pattern; null in reports made before the agent
      */
     public record Pattern(
             String title,
@@ -85,7 +88,8 @@ public record FailurePatternReport(
             PatternConfidence confidence,
             String confidenceReason,
             List<String> signatureGroupIds,
-            List<String> groupingEvidence) {
+            List<String> groupingEvidence,
+            PatternPriority priority) {
     }
 
     /** A run of the database; id is null when the PipelineRun of a TaskRun was not collected. */

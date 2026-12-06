@@ -74,6 +74,14 @@ public class FailurePatternAnalysisEntity {
     @Column(nullable = false)
     private int outputTokens;
 
+    /** Steps the agent took: tool calls and report attempts. */
+    @Column(nullable = false)
+    private int stepCount;
+
+    /** Executed tool calls; refused calls are not counted. */
+    @Column(nullable = false)
+    private int toolCallCount;
+
     @Column(length = 36)
     private String claimToken;
 
@@ -267,5 +275,21 @@ public class FailurePatternAnalysisEntity {
 
     public void setUpdatedAt(Instant updatedAt) {
         this.updatedAt = updatedAt;
+    }
+
+    public int getStepCount() {
+        return stepCount;
+    }
+
+    public void setStepCount(int stepCount) {
+        this.stepCount = stepCount;
+    }
+
+    public int getToolCallCount() {
+        return toolCallCount;
+    }
+
+    public void setToolCallCount(int toolCallCount) {
+        this.toolCallCount = toolCallCount;
     }
 }

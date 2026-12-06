@@ -11,16 +11,19 @@ import com.hackathon.agent.exception.QuotaExceededException;
 import com.hackathon.agent.exception.ResourceNotFoundException;
 import com.hackathon.agent.ai.pattern.FailurePatternProperties;
 import com.hackathon.agent.ai.pattern.api.FailurePatternDtos.PatternAnalysisResponse;
+import com.hackathon.agent.ai.pattern.api.FailurePatternDtos.PatternStepResponse;
 import com.hackathon.agent.ai.pattern.api.FailurePatternDtos.StartPatternAnalysisRequest;
 import com.hackathon.agent.ai.pattern.entity.FailurePatternAnalysisEntity;
 import com.hackathon.agent.ai.pattern.model.PatternModel.AnalysisPeriod;
 import com.hackathon.agent.ai.pattern.model.PatternModel.PatternAnalysisStatus;
 import com.hackathon.agent.ai.pattern.repository.FailurePatternAnalysisRepository;
+import com.hackathon.agent.ai.pattern.repository.FailurePatternStepRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import java.util.Arrays;
+import java.util.List;
 import java.util.Locale;
 import java.util.Objects;
 import java.util.Optional;
@@ -47,16 +50,18 @@ public class FailurePatternService {
     private static final Set<String> SORTABLE = Set.of("id", "createdAt", "status", "completedAt");
 
     private final FailurePatternAnalysisRepository analyses;
+    private final FailurePatternStepRepository steps;
     private final ObjectProvider<AiClient> providers;
     private final AiQuotaService quota;
     private final MonitoringProperties monitoring;
     private final FailurePatternProperties properties;
     private final Clock clock;
 
-    public FailurePatternService(FailurePatternAnalysisRepository analyses, ObjectProvider<AiClient> providers,
-                                 AiQuotaService quota, MonitoringProperties monitoring, FailurePatternProperties properties,
-                                 Clock clock) {
+    public FailurePatternService(FailurePatternAnalysisRepository analyses, FailurePatternStepRepository steps,
+                                 ObjectProvider<AiClient> providers, AiQuotaService quota, MonitoringProperties monitoring,
+                                 FailurePatternProperties properties, Clock clock) {
         this.analyses = analyses;
+        this.steps = steps;
         this.providers = providers;
         this.quota = quota;
         this.monitoring = monitoring;
@@ -105,6 +110,18 @@ public class FailurePatternService {
     @Transactional(readOnly = true)
     public PatternAnalysisResponse get(long id) {
         return toResponse(analyses.findById(id).orElseThrow(() -> new ResourceNotFoundException("FailurePatternAnalysis", id)), true);
+    }
+
+    /** The agent's steps in order; empty for analyses made before the agent and while none was taken. */
+    @Transactional(readOnly = true)
+    public List<PatternStepResponse> steps(long id) {
+        if (!analyses.existsById(id)) {
+            throw new ResourceNotFoundException("FailurePatternAnalysis", id);
+        }
+        return steps.findByAnalysisIdOrderByStepNumberAsc(id).stream()
+                .map(s -> new PatternStepResponse(s.getStepNumber(), s.getAction(), s.getToolName(), s.getArguments(), s.getReasoning(),
+                        s.getStatus(), s.getResultSummary(), s.getErrorMessage(), s.getDurationMs(), s.getCreatedAt()))
+                .toList();
     }
 
     /** Newest first by default; without reports. */
@@ -191,6 +208,6 @@ public class FailurePatternService {
         return new PatternAnalysisResponse(e.getId(), e.getPeriod().name(), e.getPeriodFrom(), e.getPeriodTo(), e.getNamespace(),
                 e.getPipelineName(), e.getStatus(), e.getFailedTaskRuns(), e.getPatternCount(), e.getSummary(),
                 withReport ? e.getReport() : null, e.getErrorMessage(), e.getProvider(), e.getModel(), e.getInputTokens(),
-                e.getOutputTokens(), e.getCreatedAt(), e.getStartedAt(), e.getCompletedAt());
+                e.getOutputTokens(), e.getCreatedAt(), e.getStartedAt(), e.getCompletedAt(), e.getStepCount(), e.getToolCallCount());
     }
 }

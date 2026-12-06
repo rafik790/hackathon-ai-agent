@@ -13,6 +13,10 @@ import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
+import java.util.concurrent.ExecutionException;
+import java.util.concurrent.FutureTask;
+import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 import java.util.stream.Collectors;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -44,6 +48,7 @@ import tools.jackson.databind.SerializationFeature;
  * of the wrong JSON type;</li>
  * <li>lets the tool's own Bean Validation constraints (resource names, monitored namespaces, ranges) reject the rest:
  * the tool beans are {@code @Validated}, so the constraints hold for every invocation;</li>
+ * <li>runs the tool within the run's per-tool timeout, if it has one;</li>
  * <li>classifies the outcome (succeeded, failed, refused), redacts and bounds the result and has the agent record it.</li>
  * </ul>
  * Why a guard instead of Spring AI's automatic execution: automatic execution would run tools with no budget, no
@@ -225,8 +230,8 @@ public class ToolGuard {
             int resultChars = 0;
             String error = null;
             try {
-                String json = mapper.writeValueAsString(sanitize(mapper.readValue(tool.call(mapper.writeValueAsString(arguments), toolContext), Object.class),
-                        run.maxResultChars()));
+                String output = invoke(tool, mapper.writeValueAsString(arguments), toolContext, run.toolTimeout());
+                String json = mapper.writeValueAsString(sanitize(mapper.readValue(output, Object.class), run.maxResultChars()));
                 resultChars = json.length();
                 result = bound(json, run.maxResultChars());
                 status = ToolCallRecord.Status.SUCCEEDED;
@@ -249,6 +254,33 @@ public class ToolGuard {
             }
             return run.record(new ToolCallRecord(number, name, true, raw, status, result, resultChars,
                     error == null ? null : shorten(sanitizer.sanitizeMessage(error, MAX_ERROR), MAX_ERROR), elapsed(started)));
+        }
+    }
+
+    /**
+     * Runs the tool, within {@code timeout} when one is given: on a virtual thread that is interrupted when the time is
+     * up. The tool's exceptions are rethrown as they are.
+     */
+    private static String invoke(ToolCallback tool, String arguments, ToolContext context, Duration timeout) {
+        if (timeout == null) {
+            return tool.call(arguments, context);
+        }
+        FutureTask<String> task = new FutureTask<>(() -> tool.call(arguments, context));
+        Thread.ofVirtual().name("agent-tool-" + tool.getToolDefinition().name()).start(task);
+        try {
+            return task.get(timeout.toMillis(), TimeUnit.MILLISECONDS);
+        } catch (TimeoutException e) {
+            task.cancel(true);
+            throw new AgentToolException("The tool did not finish within " + timeout.toSeconds() + " seconds");
+        } catch (InterruptedException e) {
+            task.cancel(true);
+            Thread.currentThread().interrupt();
+            throw new AgentToolException("The tool was interrupted");
+        } catch (ExecutionException e) {
+            if (e.getCause() instanceof RuntimeException runtime) {
+                throw runtime;
+            }
+            throw new AgentToolException("The tool failed: " + e.getCause().getClass().getSimpleName());
         }
     }
 

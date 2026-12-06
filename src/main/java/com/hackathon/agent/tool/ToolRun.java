@@ -1,6 +1,7 @@
 package com.hackathon.agent.tool;
 
 import java.time.Clock;
+import java.time.Duration;
 import java.time.Instant;
 import java.util.HashMap;
 import java.util.List;
@@ -28,6 +29,7 @@ public final class ToolRun {
     private final int maxResultChars;
     private final String budgetRefusal;
     private final Recorder recorder;
+    private final Duration toolTimeout;
     private final Map<String, Integer> executed = new HashMap<>();
     private int toolCalls;
     private int numbers;
@@ -39,6 +41,16 @@ public final class ToolRun {
      */
     public ToolRun(List<String> approved, int maxToolCalls, Instant deadline, Clock clock, int maxResultChars,
                    String budgetRefusal, Recorder recorder) {
+        this(approved, maxToolCalls, deadline, clock, maxResultChars, budgetRefusal, recorder, null);
+    }
+
+    /**
+     * @param toolTimeout longest time one tool may run; null when the tools bound themselves (e.g. Kubernetes requests
+     *                    with their own timeouts)
+     */
+    public ToolRun(List<String> approved, int maxToolCalls, Instant deadline, Clock clock, int maxResultChars,
+                   String budgetRefusal, Recorder recorder, Duration toolTimeout) {
+        this.toolTimeout = toolTimeout;
         this.approved = List.copyOf(approved);
         this.maxToolCalls = maxToolCalls;
         this.deadline = deadline;
@@ -68,6 +80,10 @@ public final class ToolRun {
 
     int maxResultChars() {
         return maxResultChars;
+    }
+
+    Duration toolTimeout() {
+        return toolTimeout;
     }
 
     /** Why no further tool may run now, or null. */

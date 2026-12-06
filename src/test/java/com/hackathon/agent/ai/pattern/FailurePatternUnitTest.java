@@ -10,6 +10,7 @@ import com.hackathon.agent.ai.pattern.agent.PatternAnswerParser.InvalidAnswerExc
 import com.hackathon.agent.ai.pattern.agent.PatternAnswerParser.PatternAnswer;
 import com.hackathon.agent.ai.pattern.agent.PatternAnswerParser.ProposedPattern;
 import com.hackathon.agent.ai.pattern.agent.PatternPromptBuilder;
+import com.hackathon.agent.ai.pattern.agent.PatternPromptBuilder.StepView;
 import com.hackathon.agent.ai.pattern.agent.PatternReportBuilder;
 import com.hackathon.agent.ai.pattern.data.FailureGrouping;
 import com.hackathon.agent.ai.pattern.data.FailureGrouping.Group;
@@ -20,16 +21,22 @@ import com.hackathon.agent.ai.pattern.model.FailurePatternReport.Pattern;
 import com.hackathon.agent.ai.pattern.model.FailurePatternReport.PatternResolution;
 import com.hackathon.agent.ai.pattern.model.FailurePatternReport.Statistics;
 import com.hackathon.agent.ai.pattern.model.PatternModel.PatternConfidence;
+import com.hackathon.agent.ai.pattern.model.PatternModel.StepStatus;
+import com.hackathon.agent.ai.pattern.tool.PatternDataTools;
+import com.hackathon.agent.ai.pattern.tool.PatternDataset;
+import com.hackathon.agent.config.ai.AiRequest;
 import com.hackathon.agent.resolution.model.ResolutionStatus;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 import java.util.stream.Collectors;
 import java.util.stream.IntStream;
 import org.junit.jupiter.api.Test;
+import org.springframework.ai.chat.model.ToolContext;
 
-/** Grouping, prompt, answer parsing and report validation without Spring or a database. */
+/** Grouping, prompts, agent tools, answer parsing and report validation without Spring or a database. */
 class FailurePatternUnitTest {
 
     static final Instant T = Instant.parse("2026-11-20T10:00:00Z");
@@ -157,20 +164,60 @@ class FailurePatternUnitTest {
     // ---------------------------------------------------------------- prompt
 
     @Test
-    void thePromptShrinksToItsLimitAndSaysWhatWasLeftOut() {
-        List<FailureRecord> records = new ArrayList<>();
-        IntStream.range(0, 120).forEach(i -> records.add(failure(i, "task-" + (i % 60), "run-" + i,
-                "error " + "x".repeat(250) + " in task-" + (i % 60), "SCRIPT_ERROR", "cause " + "y".repeat(300), ResolutionStatus.OPEN, null, i)));
+    void theAgentPromptHoldsOnlyTheScopeAndTheReportPromptShrinksOldestResultsFirst() {
+        List<FailureRecord> records = List.of(failure(1, "test", "r1", "assert failed", 1), failure(2, "test", "r2", "assert failed", 2));
+        Statistics statistics = statistics(records, grouping.group(records));
+        PatternPromptBuilder prompts = new PatternPromptBuilder(sanitizer);
+
+        String first = prompts.agentPrompt(statistics, 7);
+        assertThat(first).contains("Namespace: ci", "at most 7 tools").doesNotContain("assert failed", "G1");
+
+        List<StepView> steps = new ArrayList<>();
+        IntStream.rangeClosed(1, 8).forEach(i -> steps.add(new StepView(i, "get_failure_group_details", Map.of("groupId", "G" + i),
+                StepStatus.SUCCEEDED, "{\"result\":\"" + i + "x".repeat(4000) + "\"}", null)));
+        steps.add(new StepView(9, null, Map.of(), StepStatus.REJECTED, null, "Unknown tool 'x'"));
+        AiRequest request = prompts.report(statistics, List.of("G1", "G2"), steps, 20_000);
+
+        assertThat(request.systemPrompt().length() + request.userPrompt().length()).isLessThanOrEqualTo(20_000);
+        assertThat(request.userPrompt()).contains("may cite: G1, G2", "[step 1] get_failure_group_details (groupId=G1)",
+                "[step 9] unknown tool -> REJECTED: Unknown tool", "...[shortened]");
+        // The newest result is kept whole.
+        assertThat(request.userPrompt()).contains("8" + "x".repeat(4000));
+        assertThat(request.responseSchema()).isEqualTo(PatternAnswerParser.schema());
+    }
+
+    // ---------------------------------------------------------------- tools
+
+    @Test
+    void theToolsReturnTheBackendsFiguresOfTheSnapshotAndRecordWhatTheAgentSaw() {
+        List<FailureRecord> records = List.of(
+                failure(1, "test", "r1", "assert failed", "TEST_FAILURE", "OrderTest.total fails", ResolutionStatus.RESOLVED, T.plusSeconds(5_400), 1),
+                failure(2, "test", "r2", "assert failed", "TEST_FAILURE", "OrderTest.total fails", ResolutionStatus.OPEN, null, 2),
+                failure(3, "push", "r3", "denied", "PERMISSION_DENIED", "OrderTest cannot push", ResolutionStatus.OPEN, null, 3));
         List<Group> groups = grouping.group(records);
-        Statistics statistics = builder.statistics(T, T.plusSeconds(86_400), null, null,
-                new FailureHistory(10, 5, 100, records.size(), records, List.of()), groups.size());
+        PatternDataset dataset = new PatternDataset(statistics(records, groups), groups, 0, List.of());
+        ToolContext context = new ToolContext(Map.of(PatternDataset.KEY, dataset));
+        PatternDataTools tools = new PatternDataTools(sanitizer);
 
-        PatternPromptBuilder.Prompt prompt = new PatternPromptBuilder(sanitizer).build(statistics, groups, 40, 20_000);
+        Map<String, Object> statistics = tools.getFailureStatistics(context);
+        assertThat(statistics).containsEntry("failedTaskRuns", 3L).containsEntry("failureGroups", 2).containsEntry("recurringGroups", 1L);
+        assertThat(dataset.seen()).isEmpty();
 
-        assertThat(prompt.request().systemPrompt().length() + prompt.request().userPrompt().length()).isLessThanOrEqualTo(20_000);
-        assertThat(prompt.includedGroups()).isBetween(1, 39);
-        assertThat(prompt.request().userPrompt()).contains("\"omittedGroups\":" + (groups.size() - prompt.includedGroups()));
-        assertThat(prompt.request().responseSchema()).isEqualTo(PatternAnswerParser.schema());
+        Map<String, Object> recurring = tools.getFailureGroups(null, null, null, null, null, null, context);
+        assertThat(recurring).containsEntry("matchingGroups", 1);
+        assertThat(dataset.seen()).containsExactly("G1");
+
+        Map<String, Object> details = tools.getFailureGroupDetails("G1", context);
+        assertThat(details).containsEntry("occurrences", 2).containsEntry("recurrencesAfterResolution", 1);
+        assertThat(details.get("aiRootCauses")).isEqualTo(List.of("OrderTest.total fails"));
+
+        Map<String, Object> compared = tools.compareFailureGroups(List.of("G1", "G2"), context);
+        assertThat(compared.get("together")).asString().contains("occurrences=3");
+        assertThat(compared.get("pairs")).asString().contains("sameTask=false", "sharedCodeIdentifiers=[OrderTest]");
+        assertThat(dataset.seen()).containsExactlyInAnyOrder("G1", "G2");
+
+        assertThatThrownBy(() -> tools.getFailureGroupDetails("G9", context)).hasMessageContaining("groups are G1 to G2");
+        assertThatThrownBy(() -> tools.getFailureStatistics(new ToolContext(Map.of()))).isInstanceOf(IllegalStateException.class);
     }
 
     // ---------------------------------------------------------------- report
@@ -239,6 +286,7 @@ class FailurePatternUnitTest {
     }
 
     private static ProposedPattern proposed(List<String> ids, String confidence, String team, List<String> actions) {
-        return new ProposedPattern(ids, "Title", "Description", null, "Cause", List.of("evidence"), team, "Reason", actions, confidence);
+        return new ProposedPattern(ids, "Title", "Description", null, "Cause", List.of("evidence"), team, "Reason", actions, confidence,
+                null, null);
     }
 }

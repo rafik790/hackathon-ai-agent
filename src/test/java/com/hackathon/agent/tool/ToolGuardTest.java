@@ -90,6 +90,12 @@ public class ToolGuardTest {
             throw new ToolArgumentException("filters.phase applies only to pods");
         }
 
+        @Tool(name = "slow", description = "Takes longer than a per-tool timeout")
+        public Map<String, Object> slow() throws InterruptedException {
+            Thread.sleep(30_000);
+            return Map.of();
+        }
+
         @Tool(name = "hidden", description = "Exists but is approved for no agent")
         public Map<String, Object> hidden() {
             calls.incrementAndGet();
@@ -113,7 +119,7 @@ public class ToolGuardTest {
 
     @Test
     void everyToolMethodIsDiscoveredButOnlyApprovedToolsAreOffered() {
-        assertThat(HARNESS.guard().definedTools()).containsExactlyInAnyOrder("echo", "leak", "failing", "crashing", "refusing", "hidden");
+        assertThat(HARNESS.guard().definedTools()).containsExactlyInAnyOrder("echo", "leak", "failing", "crashing", "refusing", "slow", "hidden");
 
         assertThat(HARNESS.guard().approved(List.of("echo", "missing")))
                 .extracting(tool -> tool.getToolDefinition().name()).containsExactly("echo");
@@ -286,6 +292,25 @@ public class ToolGuardTest {
                 toolCall("1", "echo", Map.of("resourceName", "a", "namespace", "ci")));
 
         assertThat(records.getFirst().error()).startsWith("the time limit is reached");
+    }
+
+    @Test
+    void aToolThatExceedsThePerToolTimeoutFailsAndTheRunGoesOn() {
+        List<ToolCallRecord> records = new ArrayList<>();
+        ToolRun run = new ToolRun(List.of("slow", "echo"), 10, Instant.now().plusSeconds(60), Clock.systemUTC(), 6000, "budget",
+                call -> {
+                    records.add(call);
+                    return call.modelText();
+                }, java.time.Duration.ofSeconds(1));
+
+        HARNESS.execute(HARNESS.guard().approved(List.of("slow", "echo")), run, Map.of(), toolCall("1", "slow", Map.of()),
+                toolCall("2", "echo", Map.of("resourceName", "a", "namespace", "ci")));
+
+        assertThat(records.get(0).status()).isEqualTo(ToolCallRecord.Status.FAILED);
+        assertThat(records.get(0).error()).isEqualTo("The tool did not finish within 1 seconds");
+        assertThat(records.get(0).durationMs()).isLessThan(10_000);
+        assertThat(records.get(1).status()).isEqualTo(ToolCallRecord.Status.SUCCEEDED);
+        assertThat(run.toolCalls()).isEqualTo(2);
     }
 
     @Test

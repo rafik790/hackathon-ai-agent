@@ -2,8 +2,11 @@ package com.hackathon.agent.ai.pattern.api;
 
 import com.hackathon.agent.ai.pattern.model.FailurePatternReport;
 import com.hackathon.agent.ai.pattern.model.PatternModel.PatternAnalysisStatus;
+import com.hackathon.agent.ai.pattern.model.PatternModel.StepAction;
+import com.hackathon.agent.ai.pattern.model.PatternModel.StepStatus;
 import io.swagger.v3.oas.annotations.media.Schema;
 import java.time.Instant;
+import java.util.Map;
 
 /** Request and response bodies of {@code /api/v1/failure-pattern-analyses}. */
 public final class FailurePatternDtos {
@@ -27,8 +30,10 @@ public final class FailurePatternDtos {
     }
 
     /**
-     * @param report       null in lists; read a single analysis for it
-     * @param errorMessage why a FAILED analysis has no AI result
+     * @param report        null in lists; read a single analysis for it
+     * @param errorMessage  why a FAILED analysis has no AI result
+     * @param stepCount     steps the agent took so far (0 for analyses made before the agent)
+     * @param toolCallCount tool calls the agent executed so far
      */
     public record PatternAnalysisResponse(
             Long id,
@@ -49,6 +54,28 @@ public final class FailurePatternDtos {
             int outputTokens,
             Instant createdAt,
             Instant startedAt,
-            Instant completedAt) {
+            Instant completedAt,
+            int stepCount,
+            int toolCallCount) {
+    }
+
+    /**
+     * One step of the pattern analysis agent, as persisted.
+     *
+     * @param arguments     sanitized arguments as the model requested them, with the tool name under "toolName"
+     * @param reasoning     what the model wrote before choosing the tool
+     * @param resultSummary sanitized, shortened tool result (JSON), or the summary of the final report
+     */
+    public record PatternStepResponse(
+            int stepNumber,
+            StepAction action,
+            String toolName,
+            Map<String, String> arguments,
+            String reasoning,
+            StepStatus status,
+            String resultSummary,
+            String errorMessage,
+            Long durationMs,
+            Instant createdAt) {
     }
 }

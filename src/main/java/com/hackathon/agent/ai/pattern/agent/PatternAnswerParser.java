@@ -3,6 +3,7 @@ package com.hackathon.agent.ai.pattern.agent;
 import com.hackathon.agent.ai.analysis.model.FailureCategory;
 import com.hackathon.agent.ai.investigate.model.AgentReport.Team;
 import com.hackathon.agent.ai.pattern.model.PatternModel.PatternConfidence;
+import com.hackathon.agent.ai.pattern.model.PatternModel.PatternPriority;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.LinkedHashMap;
@@ -26,7 +27,7 @@ public class PatternAnswerParser {
     /** A pattern as the model proposed it; nothing in it is trusted yet. */
     public record ProposedPattern(List<String> groupIds, String title, String description, String failureCategory,
                                   String commonRootCause, List<String> evidence, String responsibleTeam, String teamReason,
-                                  List<String> preventiveActions, String confidence) {
+                                  List<String> preventiveActions, String confidence, String confidenceReason, String priority) {
     }
 
     public record PatternAnswer(String summary, List<ProposedPattern> patterns, List<String> evidenceGaps) {
@@ -54,7 +55,9 @@ public class PatternAnswerParser {
                 "responsibleTeam", Map.of("type", "string", "enum", Arrays.stream(Team.values()).map(Enum::name).toList()),
                 "teamReason", text,
                 "preventiveActions", texts,
-                "confidence", Map.of("type", "string", "enum", Arrays.stream(PatternConfidence.values()).map(Enum::name).toList())));
+                "confidence", Map.of("type", "string", "enum", Arrays.stream(PatternConfidence.values()).map(Enum::name).toList()),
+                "confidenceReason", text,
+                "priority", Map.of("type", "string", "enum", Arrays.stream(PatternPriority.values()).map(Enum::name).toList())));
         return object(ordered(
                 "summary", text,
                 "patterns", Map.of("type", "array", "items", pattern),
@@ -80,7 +83,7 @@ public class PatternAnswerParser {
                     patterns.add(new ProposedPattern(texts(item, "groupIds"), text(item, "title"), text(item, "description"),
                             text(item, "failureCategory"), text(item, "commonRootCause"), texts(item, "evidence"),
                             text(item, "responsibleTeam"), text(item, "teamReason"), texts(item, "preventiveActions"),
-                            text(item, "confidence")));
+                            text(item, "confidence"), text(item, "confidenceReason"), text(item, "priority")));
                 }
             }
         }

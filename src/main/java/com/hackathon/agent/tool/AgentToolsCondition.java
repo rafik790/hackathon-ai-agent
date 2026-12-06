@@ -4,10 +4,10 @@ import org.springframework.boot.autoconfigure.condition.AnyNestedCondition;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 
 /**
- * The read-only Kubernetes and Tekton tools exist when an agent that uses them is enabled: the agent investigation
- * ({@code agent.investigation.enabled}) or the interactive reliability agent ({@code agent.reliability.enabled}).
- * Each agent decides itself which tools it offers; the investigation's own registry, service and worker still need
- * {@code agent.investigation.enabled}.
+ * The shared tool infrastructure (the {@link ToolGuard} and the read-only Kubernetes and Tekton tools) exists when an
+ * agent that uses tools is enabled: the agent investigation ({@code agent.investigation.enabled}), the interactive
+ * reliability agent ({@code agent.reliability.enabled}) or the pattern analysis agent ({@code agent.patterns.enabled}).
+ * A tool existing does not make it available: each agent offers only the tools of its own allowlist.
  */
 public class AgentToolsCondition extends AnyNestedCondition {
 
@@ -21,5 +21,9 @@ public class AgentToolsCondition extends AnyNestedCondition {
 
     @ConditionalOnBooleanProperty(name = "agent.reliability.enabled")
     static class ReliabilityAgentEnabled {
+    }
+
+    @ConditionalOnBooleanProperty(name = "agent.patterns.enabled")
+    static class PatternAgentEnabled {
     }
 }
