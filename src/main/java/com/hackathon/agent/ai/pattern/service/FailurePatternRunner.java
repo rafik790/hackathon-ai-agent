@@ -1,16 +1,8 @@
 package com.hackathon.agent.ai.pattern.service;
 
 import com.hackathon.agent.config.ai.AiClient;
-import com.hackathon.agent.config.ai.AiProviderException;
-import com.hackathon.agent.config.ai.AiResponse;
-import com.hackathon.agent.config.ai.AiQuotaService;
 import com.hackathon.agent.config.ai.ProviderPause;
 import com.hackathon.agent.ai.pattern.FailurePatternProperties;
-import com.hackathon.agent.ai.pattern.agent.PatternAnswerParser;
-import com.hackathon.agent.ai.pattern.agent.PatternAnswerParser.InvalidAnswerException;
-import com.hackathon.agent.ai.pattern.agent.PatternAnswerParser.PatternAnswer;
-import com.hackathon.agent.ai.pattern.agent.PatternPromptBuilder;
-import com.hackathon.agent.ai.pattern.agent.PatternPromptBuilder.Prompt;
 import com.hackathon.agent.ai.pattern.agent.PatternReportBuilder;
 import com.hackathon.agent.ai.pattern.data.FailureGrouping;
 import com.hackathon.agent.ai.pattern.data.FailureGrouping.Group;
@@ -21,10 +13,14 @@ import com.hackathon.agent.ai.pattern.model.FailurePatternReport;
 import com.hackathon.agent.ai.pattern.model.FailurePatternReport.Statistics;
 import com.hackathon.agent.ai.pattern.service.FailurePatternStore.Claim;
 import com.hackathon.agent.ai.pattern.service.FailurePatternStore.LostClaimException;
+import com.hackathon.agent.ai.pattern.service.PatternAgent.Answer;
+import com.hackathon.agent.ai.pattern.service.PatternAgent.Failure;
+import com.hackathon.agent.ai.pattern.tool.PatternDataset;
+import java.time.Duration;
+import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.ObjectProvider;
@@ -32,9 +28,10 @@ import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProp
 import org.springframework.stereotype.Component;
 
 /**
- * Runs one analysis: read the history of the period from the database, group the failures, ask the model once to
- * identify recurring patterns among the groups, and validate its answer. Read-only: nothing but the analysis itself
- * is written, no Kubernetes request is made and no resolution status is changed.
+ * Runs one analysis: read the history of the period from the database, group the failures and compute the statistics
+ * (deterministic, without AI), then let the {@link PatternAgent} explore that snapshot with its tools and propose the
+ * recurring patterns, and validate its report against the data. Read-only: nothing but the analysis and its steps is
+ * written, no Kubernetes request is made and no resolution status is changed.
  * <p>
  * The model is not asked when there is nothing to analyse. When it cannot be asked or its answer cannot be used, the
  * analysis fails but keeps the statistics and the signature groups computed without AI.
@@ -48,26 +45,21 @@ public class FailurePatternRunner {
     private final FailurePatternStore store;
     private final FailureHistoryRepository history;
     private final FailureGrouping grouping;
-    private final PatternPromptBuilder prompts;
-    private final PatternAnswerParser parser;
     private final PatternReportBuilder reports;
+    private final PatternAgent agent;
     private final ObjectProvider<AiClient> providers;
-    private final AiQuotaService quota;
     private final ProviderPause pause;
     private final FailurePatternProperties properties;
 
     public FailurePatternRunner(FailurePatternStore store, FailureHistoryRepository history, FailureGrouping grouping,
-                                PatternPromptBuilder prompts, PatternAnswerParser parser, PatternReportBuilder reports,
-                                ObjectProvider<AiClient> providers, AiQuotaService quota, ProviderPause pause,
-                                FailurePatternProperties properties) {
+                                PatternReportBuilder reports, PatternAgent agent, ObjectProvider<AiClient> providers,
+                                ProviderPause pause, FailurePatternProperties properties) {
         this.store = store;
         this.history = history;
         this.grouping = grouping;
-        this.prompts = prompts;
-        this.parser = parser;
         this.reports = reports;
+        this.agent = agent;
         this.providers = providers;
-        this.quota = quota;
         this.pause = pause;
         this.properties = properties;
     }
@@ -131,39 +123,32 @@ public class FailurePatternRunner {
                     limitations, provider.name());
             return;
         }
-        Prompt prompt = prompts.build(statistics, groups, properties.maxGroups(), properties.maxPromptChars());
-        if (prompt.includedGroups() < groups.size()) {
-            limitations.add("%d smaller failure groups were not given to the AI because of the prompt size."
-                    .formatted(groups.size() - prompt.includedGroups()));
+        List<Group> visible = groups.subList(0, Math.min(properties.maxGroups(), groups.size()));
+        if (visible.size() < groups.size()) {
+            limitations.add("%d smaller failure groups were not available to the agent (agent.patterns.max-groups)."
+                    .formatted(groups.size() - visible.size()));
         }
-        if (!quota.tryReserve(provider, null)) {
-            fail(claim, "The daily AI quota is exhausted", statistics, groups, limitations, provider.name());
-            return;
+        PatternDataset dataset = new PatternDataset(statistics, visible, groups.size() - visible.size(), data.missing());
+        Instant deadline = analysis.getStartedAt().plus(Duration.ofSeconds(properties.timeoutSeconds()));
+        log.info("Pattern analysis {} started: {} failed TaskRuns in {} groups", claim.id(), statistics.sampledTaskRuns(), groups.size());
+        switch (agent.run(claim, provider, dataset, deadline)) {
+            case Failure failure -> {
+                log.warn("Pattern analysis {} failed: {}", claim.id(), failure.error());
+                store.fail(claim, failure.error(), partial(statistics, groups, limitations), failure.usage(), provider.name(), null);
+            }
+            case Answer answer -> {
+                long recurring = visible.stream().filter(g -> g.members().size() >= 2).count();
+                long examined = visible.stream().filter(g -> g.members().size() >= 2 && answer.examined().contains(g.id())).count();
+                if (examined < recurring) {
+                    limitations.add("The agent examined %d of %d recurring failure groups; the others appear only under repeated identical errors."
+                            .formatted(examined, recurring));
+                }
+                FailurePatternReport report = reports.build(answer.answer(), statistics, groups, new HashSet<>(answer.examined()), limitations);
+                store.complete(claim, report, null, answer.provider(), answer.model());
+                log.info("Pattern analysis {} completed: {} failed TaskRuns, {} groups, {} patterns", claim.id(),
+                        statistics.failedTaskRuns(), groups.size(), report.patterns().size());
+            }
         }
-        AiResponse response;
-        try {
-            response = provider.generate(prompt.request());
-        } catch (AiProviderException e) {
-            pause.startIfNeeded(e);
-            FailurePatternReport partial = partial(statistics, groups, limitations);
-            store.fail(claim, "The LLM request failed: " + e.category() + ": " + e.getMessage(), partial, e.usage(), provider.name(), null);
-            log.warn("Pattern analysis {} failed: LLM {}", claim.id(), e.category());
-            return;
-        }
-        PatternAnswer answer;
-        try {
-            answer = parser.parse(response.text());
-        } catch (InvalidAnswerException e) {
-            store.fail(claim, "The AI answer could not be used: " + e.getMessage(), partial(statistics, groups, limitations),
-                    response.usage(), response.provider(), response.model());
-            return;
-        }
-        Set<String> offered = new HashSet<>();
-        groups.subList(0, prompt.includedGroups()).forEach(g -> offered.add(g.id()));
-        FailurePatternReport report = reports.build(answer, statistics, groups, offered, limitations);
-        store.complete(claim, report, response.usage(), response.provider(), response.model());
-        log.info("Pattern analysis {} completed: {} failed TaskRuns, {} groups, {} patterns", claim.id(),
-                statistics.failedTaskRuns(), groups.size(), report.patterns().size());
     }
 
     private FailurePatternReport partial(Statistics statistics, List<Group> groups, List<String> limitations) {

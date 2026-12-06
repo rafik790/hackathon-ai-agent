@@ -4,6 +4,7 @@ import com.hackathon.agent.dto.ErrorResponse;
 import com.hackathon.agent.dto.PageResponse;
 import com.hackathon.agent.exception.ConflictException;
 import com.hackathon.agent.ai.pattern.api.FailurePatternDtos.PatternAnalysisResponse;
+import com.hackathon.agent.ai.pattern.api.FailurePatternDtos.PatternStepResponse;
 import com.hackathon.agent.ai.pattern.api.FailurePatternDtos.StartPatternAnalysisRequest;
 import com.hackathon.agent.ai.pattern.model.PatternModel.PatternAnalysisStatus;
 import com.hackathon.agent.ai.pattern.service.FailurePatternService;
@@ -13,6 +14,7 @@ import io.swagger.v3.oas.annotations.media.Content;
 import io.swagger.v3.oas.annotations.media.Schema;
 import io.swagger.v3.oas.annotations.responses.ApiResponse;
 import io.swagger.v3.oas.annotations.tags.Tag;
+import java.util.List;
 import org.springdoc.core.annotations.ParameterObject;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.data.domain.Pageable;
@@ -33,7 +35,7 @@ import org.springframework.web.bind.annotation.RestController;
  */
 @RestController
 @RequestMapping("/api/v1/failure-pattern-analyses")
-@Tag(name = "Failure pattern analysis", description = "User-triggered, read-only AI analysis of recurring failures over a period")
+@Tag(name = "Failure pattern analysis", description = "User-triggered, read-only AI agent that explores the recurring failures of a period")
 public class FailurePatternController {
 
     static final String DISABLED = "Failure pattern analysis is disabled; set AGENT_PATTERNS_ENABLED=true to use it";
@@ -63,6 +65,14 @@ public class FailurePatternController {
     @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
     public PatternAnalysisResponse get(@PathVariable long analysisId) {
         return service().get(analysisId);
+    }
+
+    @GetMapping("/{analysisId}/steps")
+    @Operation(summary = "Pattern analysis agent steps", description = "Every step of the agent in order: the tool it chose, "
+            + "its sanitized arguments and result, refusals and failures, and the final report.")
+    @ApiResponse(responseCode = "404", content = @Content(schema = @Schema(implementation = ErrorResponse.class)))
+    public List<PatternStepResponse> steps(@PathVariable long analysisId) {
+        return service().steps(analysisId);
     }
 
     @GetMapping

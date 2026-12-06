@@ -16,6 +16,7 @@ import com.hackathon.agent.ai.pattern.model.FailurePatternReport.RunRef;
 import com.hackathon.agent.ai.pattern.model.FailurePatternReport.SignatureGroup;
 import com.hackathon.agent.ai.pattern.model.FailurePatternReport.Statistics;
 import com.hackathon.agent.ai.pattern.model.PatternModel.PatternConfidence;
+import com.hackathon.agent.ai.pattern.model.PatternModel.PatternPriority;
 import com.hackathon.agent.resolution.model.ResolutionStatus;
 import java.math.BigDecimal;
 import java.math.RoundingMode;
@@ -212,10 +213,11 @@ public class PatternReportBuilder {
                 FailureGrouping.resolution(records),
                 List.copyOf(actions),
                 confidence,
-                reasons.isEmpty() ? null : "Lowered because " + String.join(" and ", reasons) + ".",
+                confidenceReason(text(proposed.confidenceReason(), MAX_ITEM).orElse(null), reasons),
                 members.stream().map(Group::id).toList(),
                 members.stream().map(g -> "%s · %s, %d×: %s. Grouped because: %s".formatted(g.id(), g.taskName(),
-                        g.members().size(), g.signature(), g.basis())).toList());
+                        g.members().size(), g.signature(), g.basis())).toList(),
+                priority(proposed.priority()));
     }
 
     /** The proposed category if it is known, otherwise the one the groups share. */
@@ -244,6 +246,23 @@ public class PatternReportBuilder {
             return value == null ? Team.UNKNOWN : Team.valueOf(value.trim().toUpperCase(Locale.ROOT));
         } catch (IllegalArgumentException e) {
             return Team.UNKNOWN;
+        }
+    }
+
+    /** The agent's explanation, followed by why the backend lowered the confidence; null when there is neither. */
+    private static String confidenceReason(String explanation, List<String> reasons) {
+        String lowered = reasons.isEmpty() ? null : "Lowered because " + String.join(" and ", reasons) + ".";
+        if (explanation == null) {
+            return lowered;
+        }
+        return lowered == null ? explanation : explanation + " " + lowered;
+    }
+
+    private static PatternPriority priority(String value) {
+        try {
+            return value == null ? null : PatternPriority.valueOf(value.trim().toUpperCase(Locale.ROOT));
+        } catch (IllegalArgumentException e) {
+            return null;
         }
     }
 

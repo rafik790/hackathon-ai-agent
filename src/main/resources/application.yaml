@@ -121,9 +121,10 @@ agent:
     max-prompt-chars: ${AGENT_INVESTIGATION_MAX_PROMPT_CHARS:60000}
     poll-interval-ms: ${AGENT_INVESTIGATION_POLL_INTERVAL_MS:2000}
     lease-seconds: ${AGENT_INVESTIGATION_LEASE_SECONDS:900}
-  # Failure pattern analysis (Phase 3.3): an LLM looks for recurring failures over a period. Runs only when a user
-  # starts it from the Failure Analysis page; no schedule. Disabled by default. Needs AI analysis (ai.enabled), whose
-  # provider and daily quota it uses (one invocation per analysis). Reads only the database, never Kubernetes.
+  # Failure pattern analysis agent: an LLM explores the recurring failures of a period with read-only database tools
+  # (native tool calling) and writes a report whose figures the backend computes. Runs only when a user starts it on
+  # the Failure Patterns page; no schedule. Disabled by default. Needs AI analysis (ai.enabled), whose provider and
+  # daily quota it uses (one invocation per model call). Reads only the database, never Kubernetes.
   patterns:
     enabled: ${AGENT_PATTERNS_ENABLED:false}
     max-task-runs: ${AGENT_PATTERNS_MAX_TASK_RUNS:2000}
@@ -132,6 +133,11 @@ agent:
     max-prompt-chars: ${AGENT_PATTERNS_MAX_PROMPT_CHARS:60000}
     poll-interval-ms: ${AGENT_PATTERNS_POLL_INTERVAL_MS:2000}
     lease-seconds: ${AGENT_PATTERNS_LEASE_SECONDS:900}
+    max-steps: ${AGENT_PATTERNS_MAX_STEPS:14}
+    max-tool-calls: ${AGENT_PATTERNS_MAX_TOOL_CALLS:12}
+    timeout-seconds: ${AGENT_PATTERNS_TIMEOUT_SECONDS:300}
+    tool-timeout-seconds: ${AGENT_PATTERNS_TOOL_TIMEOUT_SECONDS:20}
+    max-tool-output-chars: ${AGENT_PATTERNS_MAX_TOOL_OUTPUT_CHARS:8000}
   # Interactive reliability agent (Phase 4): users ask questions; an LLM investigates them with read-only backend tools
   # through native tool calling. Only runs for questions users ask; no schedule. Disabled by default. Needs AI analysis
   # (ai.enabled) with a provider that supports tool use (anthropic; mock answers without tools), whose daily quota it

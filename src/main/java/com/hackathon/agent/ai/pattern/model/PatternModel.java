@@ -41,4 +41,26 @@ public final class PatternModel {
         MEDIUM,
         LOW
     }
+
+    /** How urgently a pattern should be addressed, as the agent judged it from its frequency, spread and recurrence. */
+    public enum PatternPriority {
+        HIGH,
+        MEDIUM,
+        LOW
+    }
+
+    /** What one step of the agent was: a tool call, the final report, or an answer that could not be used. */
+    public enum StepAction {
+        CALL_TOOL,
+        FINAL_REPORT,
+        INVALID
+    }
+
+    /** SUCCEEDED, FAILED and REJECTED are tool call outcomes (see the shared tool guard); COMPLETED is the report. */
+    public enum StepStatus {
+        SUCCEEDED,
+        FAILED,
+        REJECTED,
+        COMPLETED
+    }
 }

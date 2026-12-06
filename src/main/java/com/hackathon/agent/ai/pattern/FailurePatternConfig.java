@@ -5,6 +5,9 @@ import com.hackathon.agent.ai.pattern.agent.PatternAnswerParser;
 import com.hackathon.agent.ai.pattern.agent.PatternPromptBuilder;
 import com.hackathon.agent.ai.pattern.agent.PatternReportBuilder;
 import com.hackathon.agent.ai.pattern.data.FailureGrouping;
+import com.hackathon.agent.ai.pattern.tool.PatternDataTools;
+import org.springframework.ai.tool.ToolCallbackProvider;
+import org.springframework.ai.tool.method.MethodToolCallbackProvider;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -35,5 +38,16 @@ public class FailurePatternConfig {
     @Bean
     PatternReportBuilder patternReportBuilder(LogSanitizer sanitizer) {
         return new PatternReportBuilder(sanitizer);
+    }
+
+    @Bean
+    PatternDataTools patternDataTools(LogSanitizer sanitizer) {
+        return new PatternDataTools(sanitizer);
+    }
+
+    /** The pattern agent's own tools as Spring AI tool callbacks, generated from their @Tool methods. */
+    @Bean
+    ToolCallbackProvider patternTools(PatternDataTools tools) {
+        return MethodToolCallbackProvider.builder().toolObjects(tools).build();
     }
 }

@@ -177,7 +177,8 @@ public class FailureGrouping {
     private static final Set<String> STOP_WORDS = Set.of("the", "and", "but", "was", "with", "for", "from", "that", "this", "not",
             "are", "has", "had", "its", "into", "when", "because", "which", "after", "before", "failed", "fails", "failure");
 
-    static Set<String> identifiers(String text) {
+    /** Code identifiers (classes, exceptions, packages) a text names, without generic ones. */
+    public static Set<String> identifiers(String text) {
         Set<String> names = new TreeSet<>();
         if (text != null) {
             IDENTIFIER.matcher(text).results().map(m -> m.group()).filter(n -> !GENERIC.contains(n)).forEach(names::add);

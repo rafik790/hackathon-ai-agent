@@ -3,9 +3,11 @@ package com.hackathon.agent.ai.pattern.service;
 import com.hackathon.agent.config.ai.AiUsage;
 import com.hackathon.agent.ai.pattern.FailurePatternProperties;
 import com.hackathon.agent.ai.pattern.entity.FailurePatternAnalysisEntity;
+import com.hackathon.agent.ai.pattern.entity.FailurePatternStepEntity;
 import com.hackathon.agent.ai.pattern.model.FailurePatternReport;
 import com.hackathon.agent.ai.pattern.model.PatternModel.PatternAnalysisStatus;
 import com.hackathon.agent.ai.pattern.repository.FailurePatternAnalysisRepository;
+import com.hackathon.agent.ai.pattern.repository.FailurePatternStepRepository;
 import java.time.Clock;
 import java.time.Duration;
 import java.time.Instant;
@@ -39,11 +41,14 @@ public class FailurePatternStore {
     }
 
     private final FailurePatternAnalysisRepository analyses;
+    private final FailurePatternStepRepository steps;
     private final FailurePatternProperties properties;
     private final Clock clock;
 
-    public FailurePatternStore(FailurePatternAnalysisRepository analyses, FailurePatternProperties properties, Clock clock) {
+    public FailurePatternStore(FailurePatternAnalysisRepository analyses, FailurePatternStepRepository steps,
+                               FailurePatternProperties properties, Clock clock) {
         this.analyses = analyses;
+        this.steps = steps;
         this.properties = properties;
         this.clock = clock;
     }
@@ -65,6 +70,19 @@ public class FailurePatternStore {
     @Transactional(readOnly = true)
     public FailurePatternAnalysisEntity get(Claim claim) {
         return owned(claim);
+    }
+
+    /** Stores one step of the agent with the usage of the model call that produced it. */
+    @Transactional
+    public void recordStep(Claim claim, FailurePatternStepEntity step, int toolCalls, AiUsage usage, String provider, String model) {
+        FailurePatternAnalysisEntity analysis = owned(claim);
+        step.setAnalysisId(claim.id());
+        step.setCreatedAt(clock.instant());
+        steps.save(step);
+        analysis.setStepCount(step.getStepNumber());
+        analysis.setToolCallCount(toolCalls);
+        store(analysis, null, usage, provider, model);
+        analysis.setUpdatedAt(clock.instant());
     }
 
     @Transactional
