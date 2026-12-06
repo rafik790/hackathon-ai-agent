@@ -23,12 +23,12 @@ import com.hackathon.agent.config.ai.AiUsage;
 import com.hackathon.agent.entity.PipelineRunEntity;
 import com.hackathon.agent.entity.TaskRunEntity;
 import com.hackathon.agent.enums.ExecutionStatus;
-import com.hackathon.agent.kubernetes.tool.AgentKubernetesReader;
+import com.hackathon.agent.kubernetes.AgentKubernetesReader;
 import com.hackathon.agent.kubernetes.TektonResourceClient;
 import com.hackathon.agent.ai.reliability.service.ReliabilityAgentWorker;
-import com.hackathon.agent.ai.reliability.tool.KubernetesResourceReader;
+import com.hackathon.agent.kubernetes.KubernetesResourceReader;
 import com.hackathon.agent.kubernetes.KubernetesResourceType;
-import com.hackathon.agent.ai.reliability.tool.ReliabilityToolRegistry;
+import com.hackathon.agent.ai.reliability.tool.ReliabilityTools;
 import com.hackathon.agent.repository.PipelineRunRepository;
 import com.hackathon.agent.repository.TaskRunRepository;
 import com.hackathon.agent.support.AiFixtures;
@@ -102,7 +102,7 @@ class ReliabilityAgentIntegrationTest {
     @Autowired
     ReliabilityAgentWorker worker;
     @Autowired
-    ReliabilityToolRegistry registry;
+    ReliabilityTools tools;
     @Autowired
     PipelineRunRepository pipelineRuns;
     @Autowired
@@ -192,8 +192,7 @@ class ReliabilityAgentIntegrationTest {
                 .andExpect(jsonPath("$.limits.maxToolCalls").value(4))
                 .andExpect(jsonPath("$.limits.timeoutSeconds").value(60));
         // Exactly the fixed read-only set, including the reused Kubernetes tools.
-        assertThat(registry.tools()).extracting(com.hackathon.agent.ai.reliability.tool.ReliabilityTool::name)
-                .containsExactlyInAnyOrderElementsOf(ReliabilityReadOnlyTest.TOOLS);
+        assertThat(tools.names()).containsExactlyInAnyOrderElementsOf(ReliabilityReadOnlyTest.TOOLS);
     }
 
     // ---------------------------------------------------------------- the tool-calling loop
@@ -293,7 +292,7 @@ class ReliabilityAgentIntegrationTest {
     @Test
     void aFailingKubernetesToolIsReportedAndNotTurnedIntoFacts() throws Exception {
         when(resourceReader.list(KubernetesResourceType.NODES, null, null, null, 250, null))
-                .thenThrow(new com.hackathon.agent.ai.reliability.tool.ReliabilityToolException(
+                .thenThrow(new com.hackathon.agent.tool.AgentToolException(
                         "list nodes is not permitted for the application's service account (HTTP 403)"));
         answers.add(turn("", call("k1", "inspect_kubernetes_resources", Map.of("resourceType", "nodes", "filters", Map.of("ready", true)))));
         answers.add(finalAnswer("I could not count the Nodes.",
@@ -316,9 +315,9 @@ class ReliabilityAgentIntegrationTest {
     void unknownToolsInvalidArgumentsAndOtherNamespacesAreRefusedAndNeverClaimedAsEvidence() throws Exception {
         answers.add(turn("",
                 call("a", "delete_pod", Map.of("pod", "x", "namespace", NS)),
-                call("b", "get_task_run_logs", Map.of("taskRunName", pullFailure.getTaskRunName(), "namespace", "kube-system")),
+                call("b", "get_taskrun_logs", Map.of("taskRunName", pullFailure.getTaskRunName(), "namespace", "kube-system")),
                 call("c", "search_pipeline_runs", Map.of("status", "BROKEN", "sql", "drop table task_run")),
-                call("d", "inspect_deployment_status", Map.of("deploymentName", "demo-app", "namespace", NS))));
+                call("d", "get_deployment_status", Map.of("deploymentName", "demo-app", "namespace", NS))));
         answers.add(finalAnswer("The deployment could not be checked.",
                 "\"facts\": [{\"statement\": \"The pod was deleted\", \"toolCalls\": [1]}, {\"statement\": \"demo-app is healthy\", \"toolCalls\": [4]}], \"conclusions\": [], \"recommendations\": [], \"missingEvidence\": []"));
         long conversation = conversationOf(ask("Is the demo-app deployment healthy?"));
@@ -330,7 +329,7 @@ class ReliabilityAgentIntegrationTest {
                 .andExpect(jsonPath(m + "status").value("COMPLETED"))
                 .andExpect(jsonPath(m + "toolCalls[0].status").value("REJECTED"))
                 .andExpect(jsonPath(m + "toolCalls[0].activity").value("Requested an unknown tool"))
-                .andExpect(jsonPath(m + "toolCalls[0].errorMessage").value(containsString("unknown tool 'delete_pod'")))
+                .andExpect(jsonPath(m + "toolCalls[0].errorMessage").value(containsString("Unknown tool 'delete_pod'")))
                 .andExpect(jsonPath(m + "toolCalls[1].status").value("REJECTED"))
                 .andExpect(jsonPath(m + "toolCalls[1].errorMessage").value(containsString("namespace kube-system is not monitored")))
                 .andExpect(jsonPath(m + "toolCalls[2].status").value("REJECTED"))
@@ -345,7 +344,7 @@ class ReliabilityAgentIntegrationTest {
 
         List<ToolResponse> results = lastToolResults(requests.get(1));
         assertThat(results).allMatch(ReliabilityAgentIntegrationTest::isError);
-        assertThat(results.get(0).responseData()).startsWith("[tool call 1] Refused: unknown tool");
+        assertThat(results.get(0).responseData()).startsWith("[tool call 1] Refused: Unknown tool");
         assertThat(results.get(3).responseData()).startsWith("[tool call 4] Tool failed:");
         // Only the deployment check ran; the reader was never asked for logs of another namespace.
         verify(reader, never()).pod(anyString(), anyString());
@@ -367,7 +366,7 @@ class ReliabilityAgentIntegrationTest {
         mvc.perform(get(BASE + "/conversations/{id}/tool-calls", conversation))
                 .andExpect(jsonPath("$", hasSize(6)))
                 .andExpect(jsonPath("$[1].status").value("REJECTED"))
-                .andExpect(jsonPath("$[1].errorMessage").value(containsString("already called with the same arguments (tool call 1)")))
+                .andExpect(jsonPath("$[1].errorMessage").value(containsString("already called with the same arguments (call 1)")))
                 .andExpect(jsonPath("$[3].status").value("FAILED"))
                 .andExpect(jsonPath("$[3].errorMessage").value(containsString("No completed failure pattern analysis")))
                 .andExpect(jsonPath("$[4].status").value("SUCCEEDED"))

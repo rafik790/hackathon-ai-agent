@@ -3,10 +3,9 @@ package com.hackathon.agent.ai.investigate.agent;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.hackathon.agent.evidence.sanitizer.LogSanitizer;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedEvidence;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedReport;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedStep;
-import com.hackathon.agent.ai.investigate.agent.AgentDecision.ProposedTeamCheck;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedEvidence;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedStep;
+import com.hackathon.agent.ai.investigate.agent.ProposedReport.ProposedTeamCheck;
 import com.hackathon.agent.ai.investigate.model.AgentReport;
 import com.hackathon.agent.ai.investigate.model.AgentReport.OwnershipConfidence;
 import com.hackathon.agent.ai.investigate.model.AgentReport.Step;
@@ -55,7 +54,7 @@ class AgentReportValidatorTest {
               name: <role-name>
               apiGroup: rbac.authorization.k8s.io""";
 
-    private final AgentDecisionParser parser = new AgentDecisionParser();
+    private final AgentReportParser parser = new AgentReportParser();
     private final AgentReportValidator validator = new AgentReportValidator(new LogSanitizer());
 
     @Test
@@ -167,18 +166,16 @@ class AgentReportValidatorTest {
 
     @Test
     void parsesTheNewReportFieldsAndToleratesTheirAbsence() {
-        AgentDecision decision = parser.parse("""
-                {"reasoning": "done", "action": "FINAL_REPORT", "toolName": null, "resourceName": null, "namespace": null,
-                 "report": {"summary": "s", "rootCause": "r", "failureCategory": "PERMISSION_DENIED", "confidence": 0.9,
+        ProposedReport report = parser.parse("""
+                {"summary": "s", "rootCause": "r", "failureCategory": "PERMISSION_DENIED", "confidence": 0.9,
                   "evidence": [], "recommendedActions": [], "title": "Missing permission",
                   "ownership": {"team": "DEVOPS_PLATFORM", "confidence": "HIGH", "reason": "RBAC"},
                   "resolutionSteps": [{"action": "Grant it", "command": "\\nkubectl apply -f role.yaml\\n  "}, {"action": "", "command": "x"},
                                       {"action": "Rerun", "command": null}],
                   "otherTeamChecks": [{"team": "DEVELOPER", "request": "Confirm the service account"}, {"team": "X"}],
                   "verificationSteps": [{"action": "Check", "command": "kubectl auth can-i"}],
-                  "expectedOutcome": "It works", "missingInformation": [], "nextDiagnosticAction": null}}""");
+                  "expectedOutcome": "It works", "missingInformation": [], "nextDiagnosticAction": null}""");
 
-        ProposedReport report = decision.report();
         assertThat(report.title()).isEqualTo("Missing permission");
         assertThat(report.ownerTeam()).isEqualTo("DEVOPS_PLATFORM");
         assertThat(report.ownershipConfidence()).isEqualTo("HIGH");
@@ -189,7 +186,7 @@ class AgentReportValidatorTest {
         assertThat(report.expectedOutcome()).isEqualTo("It works");
 
         ProposedReport old = parser.parse("""
-                {"action": "FINAL_REPORT", "report": {"rootCause": "r", "confidence": 0.5}}""").report();
+                {"rootCause": "r", "confidence": 0.5}""");
         assertThat(old.ownerTeam()).isNull();
         assertThat(old.resolutionSteps()).isEmpty();
         assertThat(old.missingInformation()).isEmpty();
@@ -198,7 +195,7 @@ class AgentReportValidatorTest {
     @Test
     void schemaRequiresTheNewFields() {
         @SuppressWarnings("unchecked")
-        Map<String, Object> report = (Map<String, Object>) ((Map<String, Object>) AgentDecisionParser.schema().get("properties")).get("report");
+        Map<String, Object> report = AgentReportParser.schema();
 
         assertThat((List<String>) report.get("required")).contains("title", "ownership", "resolutionSteps", "otherTeamChecks",
                 "verificationSteps", "expectedOutcome", "missingInformation", "nextDiagnosticAction");

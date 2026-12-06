@@ -22,7 +22,8 @@ import com.hackathon.agent.ai.investigate.repository.AgentInvestigationRepositor
 import com.hackathon.agent.ai.investigate.repository.AgentInvestigationStepRepository;
 import com.hackathon.agent.repository.AgentPipelineRunLookup;
 import com.hackathon.agent.repository.AgentTaskRunLookup;
-import com.hackathon.agent.ai.investigate.tool.AgentToolRegistry;
+import com.hackathon.agent.config.MonitoringProperties;
+import com.hackathon.agent.tool.validation.KubernetesTargets;
 import jakarta.persistence.criteria.Predicate;
 import java.time.Clock;
 import java.time.Instant;
@@ -51,19 +52,19 @@ public class AgentInvestigationService {
     private final AgentInvestigationStepRepository steps;
     private final AgentTaskRunLookup taskRuns;
     private final AgentPipelineRunLookup pipelineRuns;
-    private final AgentToolRegistry registry;
+    private final MonitoringProperties monitoring;
     private final ObjectProvider<AiClient> providers;
     private final AiQuotaService quota;
     private final Clock clock;
 
     public AgentInvestigationService(AgentInvestigationRepository investigations, AgentInvestigationStepRepository steps,
-                                     AgentTaskRunLookup taskRuns, AgentPipelineRunLookup pipelineRuns, AgentToolRegistry registry,
+                                     AgentTaskRunLookup taskRuns, AgentPipelineRunLookup pipelineRuns, MonitoringProperties monitoring,
                                      ObjectProvider<AiClient> providers, AiQuotaService quota, Clock clock) {
         this.investigations = investigations;
         this.steps = steps;
         this.taskRuns = taskRuns;
         this.pipelineRuns = pipelineRuns;
-        this.registry = registry;
+        this.monitoring = monitoring;
         this.providers = providers;
         this.quota = quota;
         this.clock = clock;
@@ -84,9 +85,11 @@ public class AgentInvestigationService {
         }
         String name = (byTaskRun ? request.taskRunName() : request.pipelineRunName()).trim();
         String namespace = request.namespace().trim();
-        registry.validate(name, namespace).ifPresent(reason -> {
-            throw new InvalidRequestException(reason.replace("resourceName", byTaskRun ? "taskRunName" : "pipelineRunName"));
-        });
+        KubernetesTargets.nameError(byTaskRun ? "taskRunName" : "pipelineRunName", name)
+                .or(() -> KubernetesTargets.namespaceError(monitoring, namespace))
+                .ifPresent(reason -> {
+                    throw new InvalidRequestException(reason);
+                });
         AiClient provider = providers.getIfAvailable();
         if (provider == null) {
             throw new ConflictException("Agent investigation needs AI analysis; it is disabled (AI_ENABLED=false)");

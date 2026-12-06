@@ -1,8 +1,13 @@
-package com.hackathon.agent.kubernetes.tool;
+package com.hackathon.agent.tool.kubernetes;
 
-import static com.hackathon.agent.kubernetes.tool.Resources.ordered;
+import static com.hackathon.agent.tool.kubernetes.Resources.ordered;
 
-import com.hackathon.agent.kubernetes.tool.RunTools.Tool;
+import com.hackathon.agent.kubernetes.AgentKubernetesReader;
+import com.hackathon.agent.tool.AgentToolException;
+import com.hackathon.agent.tool.AgentToolsCondition;
+import com.hackathon.agent.tool.validation.KubernetesName;
+import com.hackathon.agent.tool.validation.MonitoredNamespace;
+import jakarta.validation.constraints.NotNull;
 import io.fabric8.kubernetes.api.model.Event;
 import io.fabric8.kubernetes.api.model.ObjectMeta;
 import io.fabric8.kubernetes.api.model.ServiceAccount;
@@ -17,80 +22,82 @@ import java.util.List;
 import java.util.Map;
 import java.util.Objects;
 import org.springframework.context.annotation.Conditional;
-import org.springframework.context.annotation.Bean;
-import org.springframework.context.annotation.Configuration;
+import org.springframework.ai.tool.annotation.Tool;
+import org.springframework.ai.tool.annotation.ToolParam;
+import org.springframework.stereotype.Component;
+import org.springframework.validation.annotation.Validated;
 
 /**
  * Tools about Kubernetes objects: Pod events, Deployment status and the permissions of a service account. They only
  * read; in particular, permissions are inspected and never changed.
  */
-@Configuration(proxyBeanMethods = false)
+@Component
 @Conditional(AgentToolsCondition.class)
+@Validated
 public class ClusterTools {
 
     static final int MAX_EVENTS = 20;
     static final int MAX_BINDINGS = 20;
     static final int MAX_RULES = 30;
 
-    @Bean
-    AgentTool getPodEvents(AgentKubernetesReader reader) {
-        return new Tool("get_pod_events",
-                "Kubernetes events of a Pod, newest first: scheduling, image pulls, mounts, probes, evictions, OOM kills. The Pod name of a TaskRun is in its details.",
-                "Pod name",
-                arguments -> {
-                    List<Event> events = reader.eventsOf(arguments.namespace(), arguments.resourceName());
-                    List<Map<String, Object>> result = events.stream()
-                            .sorted(Comparator.comparing(ClusterTools::eventTime, Comparator.nullsLast(Comparator.reverseOrder())))
-                            .limit(MAX_EVENTS)
-                            .map(e -> ordered("type", e.getType(), "reason", e.getReason(), "message", e.getMessage(),
-                                    "count", e.getCount(), "timestamp", eventTime(e)))
-                            .toList();
-                    Map<String, Object> output = ordered("pod", arguments.resourceName(), "eventCount", events.size());
-                    output.put("events", result);
-                    if (events.isEmpty()) {
-                        output.put("note", "No events found. Kubernetes keeps events for about one hour.");
-                    }
-                    return output;
-                });
+    private final AgentKubernetesReader reader;
+
+    public ClusterTools(AgentKubernetesReader reader) {
+        this.reader = reader;
     }
 
-    @Bean
-    AgentTool getDeploymentStatus(AgentKubernetesReader reader) {
-        return new Tool("get_deployment_status",
-                "Desired, ready, available and updated replicas, conditions, container images and whether the rollout is complete for a Deployment.",
-                "Deployment name",
-                arguments -> {
-                    Deployment deployment = reader.deployment(arguments.namespace(), arguments.resourceName())
-                            .orElseThrow(() -> new AgentToolException("Deployment " + arguments.resourceName() + " not found"));
-                    DeploymentStatus status = deployment.getStatus() == null ? new DeploymentStatus() : deployment.getStatus();
-                    int desired = deployment.getSpec() == null || deployment.getSpec().getReplicas() == null ? 1 : deployment.getSpec().getReplicas();
-                    Map<String, Object> result = ordered("name", deployment.getMetadata().getName(),
-                            "desiredReplicas", desired,
-                            "readyReplicas", zero(status.getReadyReplicas()),
-                            "availableReplicas", zero(status.getAvailableReplicas()),
-                            "updatedReplicas", zero(status.getUpdatedReplicas()),
-                            "unavailableReplicas", zero(status.getUnavailableReplicas()),
-                            "rolloutComplete", rolloutComplete(deployment, status, desired));
-                    result.put("conditions", status.getConditions() == null ? List.of() : status.getConditions().stream()
-                            .map(c -> ordered("type", c.getType(), "status", c.getStatus(), "reason", c.getReason(),
-                                    "message", c.getMessage(), "lastUpdateTime", c.getLastUpdateTime()))
-                            .toList());
-                    if (deployment.getSpec() != null && deployment.getSpec().getTemplate() != null
-                            && deployment.getSpec().getTemplate().getSpec() != null) {
-                        result.put("serviceAccountName", deployment.getSpec().getTemplate().getSpec().getServiceAccountName());
-                        result.put("containers", deployment.getSpec().getTemplate().getSpec().getContainers().stream()
-                                .map(c -> ordered("name", c.getName(), "image", c.getImage())).toList());
-                    }
-                    return result;
-                });
+    @Tool(name = "get_pod_events", description = "Kubernetes events of a Pod (or another object), newest first: scheduling, image pulls, mounts, probes, evictions, OOM kills. The Pod name of a TaskRun is in its details. Events expire after about an hour.")
+    public Map<String, Object> getPodEvents(
+            @ToolParam(description = "Name of the Pod (or other object) the events are about") @NotNull @KubernetesName String podName,
+            @ToolParam(description = "Monitored Kubernetes namespace") @NotNull @MonitoredNamespace String namespace) {
+        List<Event> events = reader.eventsOf(namespace, podName);
+        List<Map<String, Object>> result = events.stream()
+                .sorted(Comparator.comparing(ClusterTools::eventTime, Comparator.nullsLast(Comparator.reverseOrder())))
+                .limit(MAX_EVENTS)
+                .map(e -> ordered("type", e.getType(), "reason", e.getReason(), "message", e.getMessage(),
+                        "count", e.getCount(), "timestamp", eventTime(e)))
+                .toList();
+        Map<String, Object> output = ordered("pod", podName, "eventCount", events.size());
+        output.put("events", result);
+        if (events.isEmpty()) {
+            output.put("note", "No events found. Kubernetes keeps events for about one hour.");
+        }
+        return output;
     }
 
-    @Bean
-    AgentTool getServiceAccountDetails(AgentKubernetesReader reader) {
-        return new Tool("get_serviceaccount_details",
-                "Metadata of a service account and the RoleBindings and ClusterRoleBindings that grant it permissions, with the rules of the referenced Roles and ClusterRoles. Use it when the evidence shows Forbidden or permission errors.",
-                "Service account name",
-                arguments -> serviceAccount(reader, arguments.namespace(), arguments.resourceName()));
+    @Tool(name = "get_deployment_status", description = "Desired, ready, available and updated replicas, conditions, container images and whether the rollout is complete for a Deployment.")
+    public Map<String, Object> getDeploymentStatus(
+            @ToolParam(description = "Deployment name") @NotNull @KubernetesName String deploymentName,
+            @ToolParam(description = "Monitored Kubernetes namespace") @NotNull @MonitoredNamespace String namespace) {
+        Deployment deployment = reader.deployment(namespace, deploymentName)
+                .orElseThrow(() -> new AgentToolException("Deployment " + deploymentName + " not found"));
+        DeploymentStatus status = deployment.getStatus() == null ? new DeploymentStatus() : deployment.getStatus();
+        int desired = deployment.getSpec() == null || deployment.getSpec().getReplicas() == null ? 1 : deployment.getSpec().getReplicas();
+        Map<String, Object> result = ordered("name", deployment.getMetadata().getName(),
+                "desiredReplicas", desired,
+                "readyReplicas", zero(status.getReadyReplicas()),
+                "availableReplicas", zero(status.getAvailableReplicas()),
+                "updatedReplicas", zero(status.getUpdatedReplicas()),
+                "unavailableReplicas", zero(status.getUnavailableReplicas()),
+                "rolloutComplete", rolloutComplete(deployment, status, desired));
+        result.put("conditions", status.getConditions() == null ? List.of() : status.getConditions().stream()
+                .map(c -> ordered("type", c.getType(), "status", c.getStatus(), "reason", c.getReason(),
+                        "message", c.getMessage(), "lastUpdateTime", c.getLastUpdateTime()))
+                .toList());
+        if (deployment.getSpec() != null && deployment.getSpec().getTemplate() != null
+                && deployment.getSpec().getTemplate().getSpec() != null) {
+            result.put("serviceAccountName", deployment.getSpec().getTemplate().getSpec().getServiceAccountName());
+            result.put("containers", deployment.getSpec().getTemplate().getSpec().getContainers().stream()
+                    .map(c -> ordered("name", c.getName(), "image", c.getImage())).toList());
+        }
+        return result;
+    }
+
+    @Tool(name = "get_serviceaccount_details", description = "Metadata of a service account and the RoleBindings and ClusterRoleBindings that grant it permissions, with the rules of the referenced Roles and ClusterRoles. Read-only; use it when the evidence shows Forbidden or permission (RBAC) errors.")
+    public Map<String, Object> getServiceAccountDetails(
+            @ToolParam(description = "Service account name") @NotNull @KubernetesName String serviceAccountName,
+            @ToolParam(description = "Monitored Kubernetes namespace") @NotNull @MonitoredNamespace String namespace) {
+        return serviceAccount(reader, namespace, serviceAccountName);
     }
 
     private static Map<String, Object> serviceAccount(AgentKubernetesReader reader, String namespace, String name) {

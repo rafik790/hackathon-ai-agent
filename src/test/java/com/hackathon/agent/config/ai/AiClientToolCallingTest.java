@@ -104,6 +104,20 @@ class AiClientToolCallingTest {
     }
 
     @Test
+    void oneToolPerTurnDisablesParallelToolUse() {
+        response = message("end_turn", "[{\"type\": \"text\", \"text\": \"done\"}]");
+
+        client().converse("system", List.of(new UserMessage("q")), List.of(SEARCH), true, true);
+        client().converse("system", List.of(new UserMessage("q")), List.of(SEARCH), true);
+
+        JsonNode oneTool = JsonMapper.builder().build().readTree(bodies.get(0)).get("tool_choice");
+        assertThat(oneTool.get("type").asString()).isEqualTo("auto");
+        assertThat(oneTool.get("disable_parallel_tool_use").asBoolean()).isTrue();
+        JsonNode parallel = JsonMapper.builder().build().readTree(bodies.get(1)).get("tool_choice");
+        assertThat(parallel.has("disable_parallel_tool_use") && parallel.get("disable_parallel_tool_use").asBoolean()).isFalse();
+    }
+
+    @Test
     void sendsEarlierToolCallsAndResultsAndForbidsToolsInAFinalTurn() {
         response = message("end_turn", "[{\"type\": \"text\", \"text\": \"{\\\"answer\\\": \\\"done\\\"}\"}]");
         ToolCall call = new ToolCall("toolu_1", "function", "search_pipeline_runs", "{\"namespace\": \"ci\"}");

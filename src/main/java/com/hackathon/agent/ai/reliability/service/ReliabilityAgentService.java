@@ -24,7 +24,7 @@ import com.hackathon.agent.ai.reliability.model.ReliabilityModel.MessageStatus;
 import com.hackathon.agent.ai.reliability.repository.ReliabilityConversationRepository;
 import com.hackathon.agent.ai.reliability.repository.ReliabilityMessageRepository;
 import com.hackathon.agent.ai.reliability.repository.ReliabilityToolCallRepository;
-import com.hackathon.agent.ai.reliability.tool.ReliabilityToolRegistry;
+import com.hackathon.agent.ai.reliability.tool.ReliabilityTools;
 import java.time.Clock;
 import java.time.Instant;
 import java.util.LinkedHashMap;
@@ -58,7 +58,7 @@ public class ReliabilityAgentService {
     private final ReliabilityConversationRepository conversations;
     private final ReliabilityMessageRepository messages;
     private final ReliabilityToolCallRepository toolCalls;
-    private final ReliabilityToolRegistry registry;
+    private final ReliabilityTools tools;
     private final ObjectProvider<AiClient> providers;
     private final AiQuotaService quota;
     private final ReliabilityAgentProperties properties;
@@ -66,13 +66,13 @@ public class ReliabilityAgentService {
     private final TransactionTemplate transaction;
 
     public ReliabilityAgentService(ReliabilityConversationRepository conversations, ReliabilityMessageRepository messages,
-                                   ReliabilityToolCallRepository toolCalls, ReliabilityToolRegistry registry,
+                                   ReliabilityToolCallRepository toolCalls, ReliabilityTools tools,
                                    ObjectProvider<AiClient> providers, AiQuotaService quota, ReliabilityAgentProperties properties,
                                    Clock clock, PlatformTransactionManager transactionManager) {
         this.conversations = conversations;
         this.messages = messages;
         this.toolCalls = toolCalls;
-        this.registry = registry;
+        this.tools = tools;
         this.providers = providers;
         this.quota = quota;
         this.properties = properties;
@@ -88,7 +88,7 @@ public class ReliabilityAgentService {
         limits.put("timeoutSeconds", properties.timeoutSeconds());
         limits.put("maxQuestionChars", properties.maxQuestionChars());
         return new AgentStatus(true, reason == null, reason,
-                registry.tools().stream().map(t -> new ToolInfo(t.name(), t.activity(), t.description())).toList(), limits);
+                tools.callbacks().stream().map(t -> t.getToolDefinition()).map(d -> new ToolInfo(d.name(), tools.activity(d.name(), true), d.description())).toList(), limits);
     }
 
     /** Starts a conversation with its first question. */

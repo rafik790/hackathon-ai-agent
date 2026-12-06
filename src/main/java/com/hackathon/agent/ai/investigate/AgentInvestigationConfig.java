@@ -1,10 +1,9 @@
 package com.hackathon.agent.ai.investigate;
 
 import com.hackathon.agent.evidence.sanitizer.LogSanitizer;
-import com.hackathon.agent.ai.investigate.agent.AgentDecisionParser;
+import com.hackathon.agent.ai.investigate.agent.AgentReportParser;
 import com.hackathon.agent.ai.investigate.agent.AgentPromptBuilder;
 import com.hackathon.agent.ai.investigate.agent.AgentReportValidator;
-import com.hackathon.agent.ai.investigate.tool.AgentToolRegistry;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnBooleanProperty;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
@@ -18,8 +17,8 @@ import org.springframework.context.annotation.Configuration;
 public class AgentInvestigationConfig {
 
     @Bean
-    AgentDecisionParser agentDecisionParser() {
-        return new AgentDecisionParser();
+    AgentReportParser agentReportParser() {
+        return new AgentReportParser();
     }
 
     @Bean
@@ -28,7 +27,7 @@ public class AgentInvestigationConfig {
     }
 
     @Bean
-    AgentPromptBuilder agentPromptBuilder(AgentToolRegistry registry) {
-        return new AgentPromptBuilder(registry.tools());
+    AgentPromptBuilder agentPromptBuilder() {
+        return new AgentPromptBuilder();
     }
 }

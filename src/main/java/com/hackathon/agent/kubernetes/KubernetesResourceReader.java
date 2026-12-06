@@ -1,8 +1,8 @@
-package com.hackathon.agent.ai.reliability.tool;
+package com.hackathon.agent.kubernetes;
 
-import com.hackathon.agent.kubernetes.KubernetesResourceType;
 
 import com.hackathon.agent.config.KubernetesProperties;
+import com.hackathon.agent.tool.AgentToolException;
 import io.fabric8.kubernetes.api.model.HasMetadata;
 import io.fabric8.kubernetes.api.model.KubernetesResourceList;
 import io.fabric8.kubernetes.api.model.ListOptions;
@@ -45,7 +45,7 @@ public class KubernetesResourceReader {
      * @param namespace     the namespace of a namespaced type; ignored for cluster-scoped types
      * @param labelSelector a validated label selector, or null
      * @param fieldSelector a selector built from validated values, or null
-     * @throws ReliabilityToolException when the request is refused or the API cannot be reached
+     * @throws AgentToolException when the request is refused or the API cannot be reached
      */
     public Page list(KubernetesResourceType type, String namespace, String labelSelector, String fieldSelector, int limit,
                      String continueToken) {
@@ -70,9 +70,9 @@ public class KubernetesResourceReader {
             String next = list.getMetadata() == null ? null : list.getMetadata().getContinue();
             return new Page(list.getItems() == null ? List.of() : list.getItems(), next == null || next.isBlank() ? null : next);
         } catch (KubernetesClientException e) {
-            throw new ReliabilityToolException(describe(operation, e.getCode()));
+            throw new AgentToolException(describe(operation, e.getCode()));
         } catch (RuntimeException e) {
-            throw new ReliabilityToolException(operation + " failed: " + e.getClass().getSimpleName());
+            throw new AgentToolException(operation + " failed: " + e.getClass().getSimpleName());
         }
     }
 

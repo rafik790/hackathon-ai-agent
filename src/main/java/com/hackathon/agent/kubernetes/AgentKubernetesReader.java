@@ -1,4 +1,7 @@
-package com.hackathon.agent.kubernetes.tool;
+package com.hackathon.agent.kubernetes;
+
+import com.hackathon.agent.tool.AgentToolException;
+import com.hackathon.agent.tool.AgentToolsCondition;
 
 import com.hackathon.agent.config.KubernetesProperties;
 import com.hackathon.agent.config.MonitoringProperties;
